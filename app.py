@@ -95,7 +95,23 @@ class SMBStorage:
         user, pw = os.getenv("SMB_USER"), os.getenv("SMB_PASSWORD")
         # Global defaults so dropped connections reconnect automatically.
         smbclient.ClientConfig(username=user, password=pw)
-        smbclient.register_session(self.server, username=user, password=pw, port=port)
+        print(f"Connecting to {self.server}:{port} ...")
+        try:
+            smbclient.register_session(
+                self.server, username=user, password=pw, port=port, connection_timeout=15
+            )
+        except Exception as e:
+            msg = str(e)
+            if self.server == "192.168.1.50":
+                hint = "SMB_SERVER is still the example value from .env.example. Put your server's IP in .env."
+            elif "logon" in msg.lower() or "STATUS_LOGON_FAILURE" in msg:
+                hint = "The server rejected the login. Check SMB_USER and SMB_PASSWORD in .env."
+            elif "timed out" in msg.lower() or "refused" in msg.lower() or "unreachable" in msg.lower():
+                hint = ("Couldn't reach the server. Check SMB_SERVER is the right IP, that this device is on "
+                        "the same Wi-Fi (not a guest network), and that SMB/file sharing is on.")
+            else:
+                hint = "Check the SMB settings in .env."
+            sys.exit(f"\nCouldn't connect to the SMB server.\n  {msg}\n\n{hint}")
         self.label = f"smb://{self.server}/{self.share}"
 
     def _unc(self, rel: str) -> str:

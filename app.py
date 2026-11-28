@@ -376,8 +376,9 @@ class ScanJob:
         with _cache_lock:
             for p in photos:
                 c = _hash_cache.get(p["path"])
-                if c and c["size"] == p["size"] and c["mtime"] == p["mtime"]:
-                    p.update(sha=c["sha"], dh=c["dh"], w=c["w"], h=c["h"])
+                if (c and c["size"] == p["size"] and c["mtime"] == p["mtime"]
+                        and c.get("v") == similar.FINGERPRINT_VERSION):
+                    p.update({k: c.get(k) for k in ("sha", "dh", "dh2", "w", "h", "t")})
                 else:
                     todo.append(p)
         total, done, last_save = len(photos), len(photos) - len(todo), time.time()
@@ -420,11 +421,12 @@ class ScanJob:
             photos = [p for p in photos if not p.get("unreadable")]
             self._progress("Comparing photos…", 0, len(photos))
             raw = similar.group(photos, level, lambda d, t: self._progress("Comparing photos…", d, t))
-            for idx in raw:
-                members = sorted((photos[i] for i in idx), key=lambda p: (p["mtime"], p["path"]))
+            taken_at = lambda p: (p.get("t") or similar.name_time(p["path"]) or p["mtime"], p["path"])
+            for g in raw:
+                members = sorted((photos[i] for i in g["members"]), key=taken_at)
                 if skip_kept and all(m["path"] in kept for m in members):
                     continue
-                groups.append(self._describe(members, kept))
+                groups.append(self._describe(members, kept, g["reasons"]))
             groups.sort(key=lambda g: g["members"][0]["path"].lower())
 
         # Photos in a group are shown with their group; groups made only of already-kept
@@ -436,7 +438,7 @@ class ScanJob:
                 "skipped_dirs": skipped}
 
     @staticmethod
-    def _describe(members, kept):
+    def _describe(members, kept, reasons):
         # Number the sets of byte-identical files so the UI can label them.
         sha_ids, counts = {}, {}
         for m in members:
@@ -452,7 +454,12 @@ class ScanJob:
             out.append({"path": m["path"], "size": m["size"], "mtime": m["mtime"], "w": m.get("w"),
                         "h": m.get("h"), "copy_set": sha_ids.get(m["sha"]) if same else None,
                         "kept_before": m["path"] in kept, "suggest": suggest})
-        kind = "exact" if len(counts) == 1 else "similar"
+        if len(counts) == 1:
+            kind = "exact"
+        elif "similar" not in reasons:
+            kind = "burst"     # grouped only because they were taken seconds apart
+        else:
+            kind = "similar"
         return {"type": "group", "kind": kind, "members": out}
 
 

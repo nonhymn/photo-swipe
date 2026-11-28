@@ -16,16 +16,23 @@ Before you swipe, the app can scan the chosen folders and group:
 
 - **Identical copies** (byte-for-byte the same file, e.g. in `DCIM/Camera` and `Download`).
   Extra copies are pre-marked for deletion; the oldest is kept. Nothing is deleted until you tap the red button.
-- **Similar photos**: edits of the same shot (brightness, filters, black & white, resized, lightly
-  cropped), and files named as copies/edits of each other (`IMG_1234-edited.jpg`, `PXL_…~2.jpg`,
-  `IMG_1234 (1).jpg`). Near-identical shots taken a second apart are usually grouped too.
+- **Edits of the same photo**: brightness, filters, black & white, re-saved, resized or lightly
+  cropped versions, and files named as copies/edits of each other (`IMG_1234-edited.jpg`,
+  `PXL_…~2.jpg`, `IMG_1234 (1).jpg`).
+- **Shots taken together**: photos in the same folder taken within 10 seconds of each other
+  (capture time from the photo's EXIF data, or a timestamp in the file name like
+  `IMG_20250302_014153.jpg`), e.g. several attempts at the same shot.
+
+A photo only joins a group if it matches the group's first photo directly, so loosely similar
+photos can't chain together into one giant group.
 
 Groups are shown side by side with size, resolution, date and folder. Tap a photo to see it
 full-screen (tap again to zoom to full resolution), tap **Keep/Delete** on each, then apply.
 Groups come first, then the remaining photos as normal swipe cards.
 
-Pick how aggressive grouping is with the **Group** setting: *near-identical only*, *similar edits*
-(default), *looser* (also catches bigger crops), *exact duplicates only*, or *off*.
+Pick how aggressive grouping is with the **Group** setting: *near-identical*, *edits* (default),
+*looser* (also catches bigger crops, and may occasionally include an unrelated photo),
+*exact duplicates only*, or *off*.
 
 The first scan reads every photo once, which can take a few minutes for thousands of photos on a
 phone. Results are cached in `hash_cache.json`, so later scans only read new or changed photos.

@@ -184,9 +184,9 @@
     <label><input type="checkbox" id="skipKept" checked> Hide photos I already kept</label>
     <label class="grp">Group:
       <select id="level">
-        <option value="normal">Duplicates + similar edits</option>
-        <option value="loose">Duplicates + similar (looser, catches crops)</option>
-        <option value="strict">Duplicates + near-identical only</option>
+        <option value="normal">Duplicates, edits + shots taken together</option>
+        <option value="loose">Same, looser (catches bigger crops)</option>
+        <option value="strict">Duplicates, near-identical + shots taken together</option>
         <option value="exact">Exact duplicates only</option>
         <option value="off">Off (fastest)</option>
       </select>
@@ -486,9 +486,12 @@ function renderGroup(g) {
   gState = g.members.map(m => m.suggest);
   const n = g.members.length;
   const copies = g.members.filter(m => m.copy_set).length;
+  const extra = `${copies ? 'Includes identical copies (marked). ' : ''}Tap a photo to view it bigger.`;
   $('#groupTitle').innerHTML = g.kind === 'exact'
     ? `${n} identical copies <small>Same file contents. Extra copies are pre-marked for deletion.</small>`
-    : `${n} similar photos <small>${copies ? 'Includes identical copies (marked). ' : ''}Tap a photo to view it bigger.</small>`;
+    : g.kind === 'burst'
+    ? `${n} photos taken together <small>Taken within seconds of each other. ${extra}</small>`
+    : `${n} similar photos <small>${extra}</small>`;
   const maxPx = Math.max(...g.members.map(m => (m.w || 0) * (m.h || 0)));
   const sizesDiffer = new Set(g.members.map(m => (m.w || 0) * (m.h || 0))).size > 1;
   $('#grid').innerHTML = g.members.map((m, i) => {

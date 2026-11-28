@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 hash_cache.json
 hash_cache.tmp
+tools/android_trash_test_state.json

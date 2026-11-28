@@ -4,24 +4,28 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#111">
 <title>Photo Swipe</title>
 <style>
   :root { --bg:#111; --panel:#1c1c1e; --line:#2c2c2e; --text:#f2f2f7; --muted:#8e8e93;
-          --keep:#30d158; --del:#ff453a; --accent:#0a84ff; }
+          --keep:#30d158; --del:#ff453a; --accent:#0a84ff; --warn:#ffd60a; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
-              font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overscroll-behavior:none; }
+              font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; overscroll-behavior:none; }
   body { display:flex; flex-direction:column; height:100dvh;
          padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
-  header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
-  header h1 { font-size:18px; margin:0; flex:1; }
-  header .meta { color:var(--muted); font-size:14px; }
+  header { display:flex; align-items:center; gap:12px; padding:10px 16px; border-bottom:1px solid var(--line); min-width:0; }
+  header h1 { font-size:18px; margin:0; white-space:nowrap; }
+  header .meta { color:var(--muted); font-size:14px; flex:1; text-align:right; min-width:0;
+                 overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line);
            border-radius:10px; padding:10px 16px; cursor:pointer; }
   button.primary { background:var(--accent); border-color:var(--accent); font-weight:600; }
+  button.danger { background:var(--del); border-color:var(--del); font-weight:600; }
   button:disabled { opacity:.4; }
+  select { font:inherit; color:var(--text); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
   .hidden { display:none !important; }
 
   /* ---------- folder picker ---------- */
@@ -30,7 +34,7 @@
   .crumbs a { color:var(--accent); text-decoration:none; padding:4px 2px; }
   .here { display:flex; align-items:center; gap:12px; background:var(--panel); border-radius:12px; padding:12px 14px; }
   .here span { flex:1; color:var(--muted); }
-  #folders { flex:1; overflow:auto; background:var(--panel); border-radius:12px; -webkit-overflow-scrolling:touch; }
+  #folders { flex:1; overflow:auto; background:var(--panel); border-radius:12px; -webkit-overflow-scrolling:touch; min-height:120px; }
   .row { display:flex; align-items:center; gap:12px; padding:0 14px; border-bottom:1px solid var(--line); min-height:52px; }
   .row:last-child { border-bottom:0; }
   .row input { width:24px; height:24px; accent-color:var(--accent); flex:none; }
@@ -40,40 +44,104 @@
   .chips { display:flex; flex-wrap:wrap; gap:6px; }
   .chip { background:#0a84ff33; color:#9ccaff; border-radius:999px; padding:4px 10px; font-size:14px; }
   .chip b { margin-left:6px; cursor:pointer; }
-  .opts { display:flex; flex-wrap:wrap; gap:18px; color:var(--muted); }
+  .opts { display:flex; flex-wrap:wrap; gap:12px 18px; color:var(--muted); align-items:center; }
   .opts label { display:flex; gap:8px; align-items:center; }
   .opts input { width:20px; height:20px; accent-color:var(--accent); }
+  .opts label.grp { flex:1 1 280px; min-width:0; }
+  .opts label.grp select { flex:1; min-width:0; max-width:100%; }
 
-  /* ---------- swiper ---------- */
+  /* ---------- scan progress ---------- */
+  #scanning { flex:1; display:grid; place-items:center; padding:24px; text-align:center; }
+  #scanning .box { width:min(480px, 100%); }
+  .bar { height:8px; background:var(--panel); border-radius:99px; overflow:hidden; margin:16px 0 8px; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .3s; }
+  #scanning p { color:var(--muted); font-size:14px; }
+
+  /* ---------- single-photo swiper ---------- */
   #swiper { flex:1; display:flex; flex-direction:column; min-height:0; }
   #stack { flex:1; position:relative; margin:16px; min-height:0; }
   .card { position:absolute; inset:0; border-radius:20px; overflow:hidden; background:#000;
-          box-shadow:0 10px 30px #0008; touch-action:none; user-select:none; -webkit-user-select:none;
-          will-change:transform; }
+          box-shadow:0 10px 30px #0008; touch-action:none; user-select:none; -webkit-user-select:none; will-change:transform; }
   .card img { width:100%; height:100%; object-fit:contain; pointer-events:none; -webkit-user-drag:none; }
   .card .cap { position:absolute; left:0; right:0; bottom:0; padding:28px 16px 12px; font-size:14px;
                background:linear-gradient(transparent,#000c); color:#ddd; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .card .loading { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); }
+  .loading { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); font-size:14px; }
   .stamp { position:absolute; top:32px; padding:6px 14px; border:5px solid; border-radius:10px;
            font-size:40px; font-weight:800; letter-spacing:2px; opacity:0; pointer-events:none; }
   .stamp.keep { left:28px; color:var(--keep); transform:rotate(-14deg); }
   .stamp.del  { right:28px; color:var(--del);  transform:rotate(14deg); }
   .card.under { transform:scale(.95) translateY(12px); }
-  .controls { display:flex; justify-content:center; align-items:center; gap:28px; padding:4px 0 20px; }
+  .controls { display:flex; justify-content:center; align-items:center; gap:28px; padding:4px 12px 20px; flex-wrap:wrap; }
   .round { width:84px; height:84px; border-radius:50%; font-size:38px; padding:0; display:grid; place-items:center; background:var(--panel); }
   .round.del { color:var(--del); border:2px solid var(--del); }
   .round.keep { color:var(--keep); border:2px solid var(--keep); }
   .round.small { width:58px; height:58px; font-size:24px; color:var(--muted); }
   .round:active { transform:scale(.92); }
-  .hint { text-align:center; color:var(--muted); font-size:13px; padding-bottom:6px; }
-  #done { position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); }
+  .hint { text-align:center; color:var(--muted); font-size:13px; padding:0 12px 6px; }
+  #done { position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); padding:16px; }
   #done h2 { color:var(--text); }
+
+  /* ---------- group comparison ---------- */
+  #groupView { flex:1; display:flex; flex-direction:column; min-height:0; padding:12px 16px 0; gap:10px; }
+  #groupTitle { font-weight:600; }
+  #groupTitle small { color:var(--muted); font-weight:400; margin-left:6px; }
+  #grid { flex:1; min-height:0; overflow:auto; display:grid; gap:10px; align-content:start; -webkit-overflow-scrolling:touch; }
+  .tile { background:var(--panel); border-radius:14px; overflow:hidden; border:3px solid var(--keep); display:flex; flex-direction:column; }
+  .tile.delete { border-color:var(--del); }
+  .tile .imgwrap { position:relative; height:var(--imgh, 240px); background:#000; cursor:zoom-in; }
+  .tile img { width:100%; height:100%; object-fit:contain; display:block; }
+  .tile.delete img { opacity:.35; }
+  .tile.delete .imgwrap::after { content:"✕"; position:absolute; inset:0; display:grid; place-items:center;
+                                  font-size:64px; color:var(--del); pointer-events:none; }
+  .badges { position:absolute; top:6px; left:6px; right:6px; display:flex; flex-wrap:wrap; gap:4px; pointer-events:none; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:99px; background:#000b; color:#fff; }
+  .badge.copy { background:var(--warn); color:#000; font-weight:600; }
+  .badge.big { background:var(--accent); }
+  .tile .info { padding:8px 10px 0; font-size:13px; color:var(--muted); line-height:1.35; min-width:0; }
+  .tile .info b { color:var(--text); font-weight:600; }
+  .tile .path { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; }
+  .tile .toggle { margin:8px 10px 10px; padding:8px; font-weight:600; }
+  .tile.keep .toggle { color:var(--keep); border-color:var(--keep); }
+  .tile.delete .toggle { color:var(--del); border-color:var(--del); }
+  .gcontrols { display:flex; justify-content:center; align-items:center; gap:12px; padding:12px 12px 20px; flex-wrap:wrap; }
+
+  /* ---------- full-screen viewer ---------- */
+  #viewer { position:fixed; inset:0; background:#000; z-index:8; display:flex; flex-direction:column;
+            padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #viewer .vtop, #viewer .vbot { display:flex; align-items:center; gap:10px; padding:10px 12px; }
+  #viewer .vtop span { flex:1; color:var(--muted); font-size:14px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #vscroll { flex:1; min-height:0; overflow:hidden; position:relative; }
+  #vscroll.zoom { overflow:auto; -webkit-overflow-scrolling:touch; }
+  #vimg { width:100%; height:100%; object-fit:contain; display:block; cursor:zoom-in; }
+  #vscroll.zoom #vimg { width:auto; height:auto; max-width:none; cursor:zoom-out; }
+  #viewer .vbot { justify-content:center; }
+  #viewer .nav { width:56px; font-size:24px; padding:8px 0; }
 
   #toast { position:fixed; left:50%; bottom:calc(120px + env(safe-area-inset-bottom)); transform:translateX(-50%);
            background:#333; color:#fff; padding:10px 18px; border-radius:10px; font-size:15px; opacity:0;
            transition:opacity .2s; pointer-events:none; max-width:90vw; text-align:center; z-index:9; }
   #toast.show { opacity:1; }
   #toast.err { background:#7a1d19; }
+
+  /* ---------- phones ---------- */
+  @media (max-width: 600px) {
+    header { padding:8px 12px; gap:8px; }
+    header h1 { font-size:16px; }
+    header .meta { font-size:12px; }
+    header button { padding:6px 10px; font-size:14px; }
+    #picker { padding:12px; gap:10px; }
+    .here { padding:10px 12px; }
+    .here span { font-size:14px; }
+    #stack { margin:8px; }
+    .round { width:68px; height:68px; font-size:30px; }
+    .round.small { width:50px; height:50px; font-size:20px; }
+    .controls { gap:20px; padding-bottom:14px; }
+    .stamp { font-size:28px; top:20px; }
+    #groupView { padding:8px 8px 0; }
+    #grid { gap:8px; }
+    .tile .info { font-size:12px; }
+    .gcontrols button { padding:10px 12px; }
+  }
 </style>
 </head>
 <body>
@@ -95,22 +163,65 @@
   <div class="opts">
     <label><input type="checkbox" id="recursive"> Include subfolders</label>
     <label><input type="checkbox" id="skipKept" checked> Hide photos I already kept</label>
+    <label class="grp">Group:
+      <select id="level">
+        <option value="normal">Duplicates + similar edits</option>
+        <option value="loose">Duplicates + similar (looser, catches crops)</option>
+        <option value="strict">Duplicates + near-identical only</option>
+        <option value="exact">Exact duplicates only</option>
+        <option value="off">Off (fastest)</option>
+      </select>
+    </label>
   </div>
   <button class="primary" id="start" disabled>Start swiping</button>
 </section>
 
-<!-- Swiper -->
+<!-- Scan progress -->
+<section id="scanning" class="hidden">
+  <div class="box">
+    <h2 id="scanPhase">Finding photos…</h2>
+    <div class="bar"><i id="scanBar"></i></div>
+    <div id="scanCount"></div>
+    <p>The first scan reads every photo once to find duplicates. Later scans reuse that work, so they're much faster.</p>
+    <button id="scanCancel">Cancel</button>
+  </div>
+</section>
+
+<!-- Single-photo swiper -->
 <section id="swiper" class="hidden">
   <div id="stack">
     <div id="done" class="hidden"><div><h2>All done 🎉</h2><p id="doneInfo"></p><button id="doneBack">Choose more folders</button></div></div>
   </div>
-  <div class="hint" id="hint">Swipe right to keep, left to delete. Arrow keys work too.</div>
+  <div class="hint" id="hint">Swipe right to keep, left to delete.</div>
   <div class="controls">
     <button class="round del" id="btnDel" title="Delete (←)">✕</button>
-    <button class="round small" id="btnUndo" title="Undo last keep (Backspace)">↶</button>
+    <button class="round small" id="btnUndo" title="Undo (Backspace)">↶</button>
     <button class="round keep" id="btnKeep" title="Keep (→)">♥</button>
   </div>
 </section>
+
+<!-- Group comparison -->
+<section id="groupView" class="hidden">
+  <div id="groupTitle"></div>
+  <div id="grid"></div>
+  <div class="gcontrols">
+    <button id="gUndo" title="Undo (Backspace)">↶</button>
+    <button id="gLater">Decide later</button>
+    <button id="gKeepAll">Keep all</button>
+    <button id="gApply" class="primary">Apply</button>
+  </div>
+</section>
+
+<!-- Full-screen viewer for group photos -->
+<div id="viewer" class="hidden">
+  <div class="vtop"><span id="vinfo"></span><button id="vclose">Close</button></div>
+  <div id="vscroll"><img id="vimg" alt=""></div>
+  <div class="vbot">
+    <button class="nav" id="vprev">‹</button>
+    <button id="vtoggle"></button>
+    <button class="nav" id="vnext">›</button>
+  </div>
+</div>
 
 <div id="toast"></div>
 
@@ -122,52 +233,62 @@ const api = async (url, body) => {
   return r.json();
 };
 let toastTimer;
-function toast(msg, err=false) {
+function toast(msg, err=false, ms) {
   const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', err ? 4000 : 1800);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', ms || (err ? 4000 : 2200));
 }
-const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fmtSize = b => b >= 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB';
+const fmtDate = t => t ? new Date(t * 1000).toLocaleString(undefined, { dateStyle:'medium', timeStyle:'short' }) : '';
+const W = Math.min(2560, Math.round(Math.max(screen.width, screen.height) * (devicePixelRatio || 1)));
+const imgUrl = (p, w = W) => `/api/photo?w=${w}&path=${encodeURIComponent(p)}`;
+
+function show(id) {
+  for (const s of ['#picker', '#scanning', '#swiper', '#groupView']) $(s).classList.toggle('hidden', s !== id);
+  $('#backBtn').classList.toggle('hidden', id === '#picker');
+}
 
 let cfg = {};
 api('/api/config').then(c => {
   cfg = c;
   $('#meta').textContent = c.source;
-  if (c.delete_mode === 'trash') $('#hint').textContent = `Swipe right to keep, left to move to “${c.trash_dir}”.`;
-  else $('#hint').textContent = 'Swipe right to keep, left to DELETE PERMANENTLY. Arrow keys work too.';
+  $('#hint').textContent = c.delete_mode === 'trash'
+    ? `Swipe right to keep, left to move to “${c.trash_dir}”.`
+    : 'Swipe right to keep, left to DELETE PERMANENTLY.';
 }).catch(e => toast(e.message, true));
 
 /* ======================= Folder picker ======================= */
 let cur = '';
-const selected = new Set(JSON.parse(localStorageGet('ps.selected') || '[]'));
-function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
-function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+const selected = new Set(JSON.parse(lsGet('ps.selected') || '[]'));
 
 async function browse(path) {
   cur = path;
   $('#folders').innerHTML = '<div class="empty">Loading…</div>';
   let d;
   try { d = await api('/api/browse?path=' + encodeURIComponent(path)); }
-  catch (e) { $('#folders').innerHTML = `<div class="empty">Couldn’t open folder: ${esc(e.message)}</div>`; return; }
+  catch (e) { $('#folders').innerHTML = `<div class="empty">Couldn’t open this folder: ${esc(e.message)}</div>`; return; }
 
   const parts = path ? path.split('/') : [];
-  $('#crumbs').innerHTML = `<a href="#" data-p="">Share</a>` +
+  $('#crumbs').innerHTML = `<a href="#" data-p="">Top</a>` +
     parts.map((p, i) => ` / <a href="#" data-p="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('');
-  $('#hereInfo').textContent = `${d.image_count} photo${d.image_count === 1 ? '' : 's'} directly in “${parts.at(-1) || 'Share'}”`;
-  $('#selectHere').textContent = selected.has(path) ? '✓ Selected' : 'Select this folder';
-
+  $('#hereInfo').textContent = `${d.image_count} photo${d.image_count === 1 ? '' : 's'} directly in “${parts.at(-1) || 'Top'}”`;
   $('#folders').innerHTML = d.folders.length ? d.folders.map(f => {
     const p = path ? path + '/' + f : f;
     return `<div class="row"><input type="checkbox" data-sel="${esc(p)}" ${selected.has(p) ? 'checked' : ''}>
             <span class="name" data-open="${esc(p)}">📁 ${esc(f)}</span><span class="chev">›</span></div>`;
   }).join('') : '<div class="empty">No subfolders</div>';
+  renderChips();
 }
 
 function toggle(p, on) { on ? selected.add(p) : selected.delete(p); renderChips(); }
 function renderChips() {
-  localStorageSet('ps.selected', JSON.stringify([...selected]));
-  $('#chips').innerHTML = [...selected].map(p => `<span class="chip">${esc(p || 'Share (root)')}<b data-rm="${esc(p)}">✕</b></span>`).join('');
+  lsSet('ps.selected', JSON.stringify([...selected]));
+  $('#chips').innerHTML = [...selected].map(p => `<span class="chip">${esc(p || 'Top')}<b data-rm="${esc(p)}">✕</b></span>`).join('');
   $('#start').disabled = !selected.size;
-  $('#start').textContent = selected.size ? `Start swiping (${selected.size} folder${selected.size > 1 ? 's' : ''})` : 'Select at least one folder';
+  $('#start').textContent = selected.size ? `Start (${selected.size} folder${selected.size > 1 ? 's' : ''})` : 'Select at least one folder';
   $('#selectHere').textContent = selected.has(cur) ? '✓ Selected' : 'Select this folder';
   document.querySelectorAll('[data-sel]').forEach(cb => cb.checked = selected.has(cb.dataset.sel));
 }
@@ -179,36 +300,72 @@ $('#folders').onclick = e => {
 };
 $('#chips').onclick = e => { if (e.target.dataset.rm !== undefined) toggle(e.target.dataset.rm, false); };
 $('#selectHere').onclick = () => toggle(cur, !selected.has(cur));
-$('#recursive').checked = localStorageGet('ps.recursive') === '1';
-$('#recursive').onchange = e => localStorageSet('ps.recursive', e.target.checked ? '1' : '0');
+for (const [id, key] of [['#recursive', 'ps.recursive'], ['#skipKept', 'ps.skipKept']]) {
+  const v = lsGet(key); if (v !== null) $(id).checked = v === '1';
+  $(id).onchange = e => lsSet(key, e.target.checked ? '1' : '0');
+}
+$('#level').value = lsGet('ps.level') || 'normal';
+$('#level').onchange = e => lsSet('ps.level', e.target.value);
 
-/* ======================= Swiper ======================= */
-let queue = [], idx = 0, history = [], busy = false, stats = { kept:0, deleted:0 };
-const W = Math.min(2560, Math.round(Math.max(screen.width, screen.height) * (devicePixelRatio || 1)));
-const imgUrl = p => `/api/photo?w=${W}&path=${encodeURIComponent(p)}`;
-
+/* ======================= Scan ======================= */
+let scanToken = 0;
 $('#start').onclick = async () => {
-  $('#start').disabled = true; $('#start').textContent = 'Finding photos…';
-  const qs = [...selected].map(f => 'folder=' + encodeURIComponent(f)).join('&') +
-             `&recursive=${$('#recursive').checked}&skip_kept=${$('#skipKept').checked}`;
+  const token = ++scanToken;
+  show('#scanning');
+  $('#scanPhase').textContent = 'Finding photos…'; $('#scanBar').style.width = '0'; $('#scanCount').textContent = '';
   try {
-    const d = await api('/api/photos?' + qs);
-    queue = d.photos; idx = 0; history = []; stats = { kept:0, deleted:0 };
-    showSwiper(true); render();
-  } catch (e) { toast(e.message, true); }
-  renderChips();
+    await api('/api/scan', { folders: [...selected], recursive: $('#recursive').checked,
+                             skip_kept: $('#skipKept').checked, level: $('#level').value });
+    let st;
+    while (true) {
+      await sleep(400);
+      if (token !== scanToken) return;  // cancelled
+      st = await api('/api/scan');
+      $('#scanPhase').textContent = st.phase || '';
+      $('#scanBar').style.width = st.total ? (100 * st.done / st.total) + '%' : '0';
+      $('#scanCount').textContent = st.total ? `${st.done.toLocaleString()} / ${st.total.toLocaleString()}` : '';
+      if (st.status !== 'running') break;
+    }
+    if (st.status === 'error') throw new Error(st.error);
+    const r = st.result;
+    if (r.skipped_dirs.length) {
+      console.warn('Skipped folders:', r.skipped_dirs);
+      toast(`Skipped ${r.skipped_dirs.length} folder(s) that couldn’t be read`, true, 5000);
+    } else if (r.group_count) {
+      toast(`Found ${r.group_count} group${r.group_count > 1 ? 's' : ''} of duplicates/similar photos — they come first`, false, 4000);
+    }
+    startReview(r.items);
+  } catch (e) {
+    if (token === scanToken) { show('#picker'); toast(e.message, true); }
+  }
 };
-$('#backBtn').onclick = $('#doneBack').onclick = () => { showSwiper(false); browse(cur); };
+$('#scanCancel').onclick = () => { scanToken++; api('/api/scan/cancel', {}).catch(() => {}); show('#picker'); };
+$('#backBtn').onclick = $('#doneBack').onclick = () => { closeViewer(); show('#picker'); browse(cur); };
 
-function showSwiper(on) {
-  $('#picker').classList.toggle('hidden', on);
-  $('#swiper').classList.toggle('hidden', !on);
-  $('#backBtn').classList.toggle('hidden', !on);
+/* ======================= Review queue ======================= */
+// queue items: {type:'photo', path} or {type:'group', kind, members:[...]}
+let queue = [], idx = 0, history = [], busy = false, stats = { kept:0, deleted:0 };
+
+function startReview(items) {
+  queue = items; idx = 0; history = []; stats = { kept:0, deleted:0 };
+  render();
 }
 function updateMeta() {
-  $('#meta').textContent = `${Math.min(idx + 1, queue.length)} / ${queue.length} · kept ${stats.kept} · deleted ${stats.deleted}`;
+  const n = queue.length;
+  $('#meta').textContent = `${Math.min(idx + 1, n)} / ${n} · kept ${stats.kept} · deleted ${stats.deleted}`;
+}
+function render() {
+  updateMeta();
+  const item = queue[idx];
+  if (item && item.type === 'group') { show('#groupView'); renderGroup(item); }
+  else { show('#swiper'); renderStack(); }
+  $('#btnUndo').disabled = $('#gUndo').disabled = !history.length;
+  // Prefetch the next photo(s)
+  const nxt = queue[idx + 1];
+  if (nxt) (nxt.type === 'group' ? nxt.members.map(m => imgUrl(m.path, 900)) : [imgUrl(nxt.path)]).forEach(u => new Image().src = u);
 }
 
+/* ---------- single photos ---------- */
 function makeCard(p, top) {
   const c = document.createElement('div');
   c.className = 'card' + (top ? '' : ' under');
@@ -221,28 +378,22 @@ function makeCard(p, top) {
   if (top) attachDrag(c);
   return c;
 }
-
-function render() {
+function renderStack() {
   document.querySelectorAll('#stack .card').forEach(c => c.remove());
   const done = idx >= queue.length;
   $('#done').classList.toggle('hidden', !done);
   $('#doneInfo').textContent = queue.length ? `Kept ${stats.kept}, deleted ${stats.deleted}.` : 'No photos to review in those folders.';
   ['#btnDel', '#btnKeep'].forEach(b => $(b).disabled = done);
-  $('#btnUndo').disabled = !history.length;
-  if (!done) {
-    if (queue[idx + 1]) $('#stack').append(makeCard(queue[idx + 1], false));
-    $('#stack').append(makeCard(queue[idx], true));
-    if (queue[idx + 2]) new Image().src = imgUrl(queue[idx + 2]); // prefetch
-  }
-  updateMeta();
+  if (done) return;
+  const nxt = queue[idx + 1];
+  if (nxt && nxt.type === 'photo') $('#stack').append(makeCard(nxt.path, false));
+  $('#stack').append(makeCard(queue[idx].path, true));
 }
-
 function setStamps(card, dx) {
   const t = Math.min(1, Math.abs(dx) / (card.offsetWidth * 0.25));
   card.querySelector('.stamp.keep').style.opacity = dx > 0 ? t : 0;
   card.querySelector('.stamp.del').style.opacity = dx < 0 ? t : 0;
 }
-
 function attachDrag(card) {
   let sx = 0, sy = 0, dx = 0, dy = 0, active = false;
   card.addEventListener('pointerdown', e => {
@@ -266,53 +417,192 @@ function attachDrag(card) {
   card.addEventListener('pointerup', end);
   card.addEventListener('pointercancel', end);
 }
-
 function decide(action) {
-  if (busy || idx >= queue.length) return;
+  const item = queue[idx];
+  if (busy || !item || item.type !== 'photo') return;
   busy = true;
   const card = document.querySelector('#stack .card:last-of-type');
-  const path = queue[idx];
-  const dir = action === 'keep' ? 1 : -1;
-  history.push({ path, action });
+  const path = item.path, dir = action === 'keep' ? 1 : -1;
+  history.push({ item, kept: action === 'keep' ? [path] : [], deleted: action === 'keep' ? [] : [path] });
   setStamps(card, dir * 999);
   card.style.transition = 'transform .3s ease-in';
   card.style.transform = `translate(${dir * window.innerWidth * 1.2}px, 40px) rotate(${dir * 30}deg)`;
-
   if (action === 'keep') {
     stats.kept++;
     api('/api/keep', { path }).catch(e => toast('Couldn’t save “kept” state: ' + e.message, true));
   } else {
     stats.deleted++;
     api('/api/delete', { path }).catch(e => {
-      // Deletion failed: put the photo back so it comes up again next.
-      stats.deleted--; queue.splice(idx, 0, path); render();
+      stats.deleted--; history.pop(); queue.splice(idx, 0, item); render();   // put it back
       toast('Delete failed: ' + e.message, true);
     });
   }
   setTimeout(() => { idx++; busy = false; render(); }, 300);
 }
 
+/* ---------- groups ---------- */
+let gState = [];   // per member: 'keep' | 'delete'
+function renderGroup(g) {
+  gState = g.members.map(m => m.suggest);
+  const n = g.members.length;
+  const copies = g.members.filter(m => m.copy_set).length;
+  $('#groupTitle').innerHTML = g.kind === 'exact'
+    ? `${n} identical copies <small>Same file contents. Extra copies are pre-marked for deletion.</small>`
+    : `${n} similar photos <small>${copies ? 'Includes identical copies (marked). ' : ''}Tap a photo to view it bigger.</small>`;
+  const maxPx = Math.max(...g.members.map(m => (m.w || 0) * (m.h || 0)));
+  const sizesDiffer = new Set(g.members.map(m => (m.w || 0) * (m.h || 0))).size > 1;
+  $('#grid').innerHTML = g.members.map((m, i) => {
+    const folder = m.path.includes('/') ? m.path.slice(0, m.path.lastIndexOf('/')) : '(top)';
+    const name = m.path.slice(m.path.lastIndexOf('/') + 1);
+    const badges = [
+      m.copy_set ? `<span class="badge copy">Identical copy ${String.fromCharCode(64 + m.copy_set)}</span>` : '',
+      sizesDiffer && (m.w * m.h) === maxPx ? '<span class="badge big">Largest</span>' : '',
+      m.kept_before ? '<span class="badge">Kept before</span>' : '',
+    ].join('');
+    return `<div class="tile" data-i="${i}">
+      <div class="imgwrap" data-view="${i}"><div class="loading">Loading…</div>
+        <img alt="" src="${imgUrl(m.path, 900)}" onload="this.previousElementSibling.remove()" onerror="this.previousElementSibling.textContent='Failed to load'">
+        <div class="badges">${badges}</div></div>
+      <div class="info"><b>${esc(name)}</b><br>${m.w ? `${m.w}×${m.h} · ` : ''}${fmtSize(m.size)} · ${esc(fmtDate(m.mtime))}
+        <span class="path" title="${esc(m.path)}">&lrm;${esc(folder)}&lrm;</span></div>
+      <button class="toggle" data-t="${i}"></button></div>`;
+  }).join('');
+  paintGroup();
+  layoutGrid();
+}
+function paintGroup() {
+  document.querySelectorAll('#grid .tile').forEach((t, i) => {
+    t.className = 'tile ' + gState[i];
+    t.querySelector('.toggle').textContent = gState[i] === 'keep' ? '✓ Keep' : '✕ Delete';
+  });
+  const del = gState.filter(s => s === 'delete').length, keep = gState.length - del;
+  $('#gApply').textContent = del ? `Delete ${del} · Keep ${keep}` : `Keep all ${keep}`;
+  $('#gApply').className = del ? 'danger' : 'primary';
+  $('#gKeepAll').classList.toggle('hidden', !del);
+}
+// Pick the column count that shows the photos as large as possible.
+function layoutGrid() {
+  const g = $('#grid'); if ($('#groupView').classList.contains('hidden')) return;
+  const n = g.children.length; if (!n) return;
+  const Wd = g.clientWidth, H = g.clientHeight, gap = parseFloat(getComputedStyle(g).gap) || 10;
+  const infoH = (g.children[0].offsetHeight - g.children[0].querySelector('.imgwrap').offsetHeight) || 120;
+  let best = { cols: 1, imgh: 0, score: -1 };
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const tw = (Wd - gap * (cols - 1)) / cols;
+    const imgh = (H - gap * (rows - 1)) / rows - infoH;
+    const score = Math.min(tw, imgh * 4 / 3) * Math.min(imgh, tw * 3 / 4);   // area of a 4:3 photo
+    if (imgh > 0 && score > best.score) best = { cols, imgh, score };
+  }
+  const minH = Math.min(220, H * 0.4);
+  if (best.imgh < minH) {   // too many to fit: scroll instead, keep tiles a usable size
+    best.cols = Math.max(2, Math.floor((Wd + gap) / (Wd < 600 ? 160 : 260)));
+    best.imgh = Math.max(minH, ((Wd - gap * (best.cols - 1)) / best.cols) * 0.8);
+  }
+  g.style.gridTemplateColumns = `repeat(${best.cols}, minmax(0, 1fr))`;
+  g.style.setProperty('--imgh', Math.floor(best.imgh) + 'px');
+}
+addEventListener('resize', () => { layoutGrid(); });
+
+$('#grid').onclick = e => {
+  const t = e.target.closest('[data-t]');
+  if (t) { const i = +t.dataset.t; gState[i] = gState[i] === 'keep' ? 'delete' : 'keep'; paintGroup(); return; }
+  const v = e.target.closest('[data-view]');
+  if (v) openViewer(+v.dataset.view);
+};
+$('#gKeepAll').onclick = () => { gState = gState.map(() => 'keep'); paintGroup(); };
+$('#gLater').onclick = () => { if (!busy) { idx++; render(); } };
+$('#gApply').onclick = applyGroup;
+
+async function applyGroup() {
+  const g = queue[idx];
+  if (busy || !g || g.type !== 'group') return;
+  const keep = g.members.filter((m, i) => gState[i] === 'keep').map(m => m.path);
+  const del = g.members.filter((m, i) => gState[i] === 'delete').map(m => m.path);
+  if (!keep.length && !confirm(`Delete all ${del.length} photos in this group?`)) return;
+  busy = true; $('#gApply').disabled = true;
+  try {
+    const { results } = await api('/api/decide', { keep, delete: del });
+    const failed = del.filter(p => results[p] !== 'deleted');
+    const deleted = del.filter(p => results[p] === 'deleted');
+    stats.kept += keep.length; stats.deleted += deleted.length;
+    history.push({ item: g, kept: keep, deleted });
+    if (failed.length) toast(`Couldn’t delete ${failed.length}: ${results[failed[0]]}`, true, 6000);
+    idx++;
+  } catch (e) { toast('Failed: ' + e.message, true); }
+  busy = false; $('#gApply').disabled = false;
+  closeViewer(); render();
+}
+
+/* ---------- undo (only decisions with no deletions) ---------- */
 function undo() {
   if (busy || !history.length) return;
   const last = history.at(-1);
-  if (last.action === 'delete') { toast(cfg.delete_mode === 'trash' ? `Already moved to “${cfg.trash_dir}” — restore it from there.` : 'Deleted photos can’t be restored.', true); return; }
+  if (last.deleted.length) {
+    toast(cfg.delete_mode === 'trash' ? `Deleted photos were moved to “${cfg.trash_dir}” — restore them from there.`
+                                      : 'Deleted photos can’t be restored.', true);
+    return;
+  }
   history.pop();
   idx--;
-  if (queue[idx] !== last.path) queue.splice(idx, 0, last.path);
-  stats.kept--;
-  api('/api/unkeep', { path: last.path }).catch(() => {});
+  if (queue[idx] !== last.item) queue.splice(idx, 0, last.item);
+  stats.kept -= last.kept.length;
+  last.kept.forEach(path => api('/api/unkeep', { path }).catch(() => {}));
   render();
 }
 
+/* ---------- full-screen viewer ---------- */
+let vIndex = 0;
+function openViewer(i) { vIndex = i; $('#viewer').classList.remove('hidden'); paintViewer(); }
+function closeViewer() { $('#viewer').classList.add('hidden'); $('#vscroll').classList.remove('zoom'); }
+function paintViewer() {
+  const g = queue[idx], m = g.members[vIndex];
+  $('#vscroll').classList.remove('zoom');
+  delete $('#vimg').dataset.hi;
+  $('#vimg').src = imgUrl(m.path);
+  $('#vinfo').textContent = `${vIndex + 1} / ${g.members.length} · ${m.path}${m.w ? ` · ${m.w}×${m.h}` : ''}`;
+  $('#vtoggle').textContent = gState[vIndex] === 'keep' ? '✓ Keep (tap to delete)' : '✕ Delete (tap to keep)';
+  $('#vtoggle').style.color = gState[vIndex] === 'keep' ? 'var(--keep)' : 'var(--del)';
+}
+function vStep(d) { const n = queue[idx].members.length; vIndex = (vIndex + d + n) % n; paintViewer(); }
+$('#vclose').onclick = closeViewer;
+$('#vprev').onclick = () => vStep(-1);
+$('#vnext').onclick = () => vStep(1);
+$('#vtoggle').onclick = () => { gState[vIndex] = gState[vIndex] === 'keep' ? 'delete' : 'keep'; paintGroup(); paintViewer(); };
+$('#vimg').onclick = e => {   // tap to zoom to full resolution, tap again to fit
+  const sc = $('#vscroll'), img = $('#vimg');
+  if (sc.classList.contains('zoom')) { sc.classList.remove('zoom'); return; }
+  const r = img.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width, fy = (e.clientY - r.top) / r.height;
+  const m = queue[idx].members[vIndex];
+  sc.classList.add('zoom');
+  const center = () => { sc.scrollLeft = img.offsetWidth * fx - sc.clientWidth / 2; sc.scrollTop = img.offsetHeight * fy - sc.clientHeight / 2; };
+  if (!img.dataset.hi) {   // swap in the full-resolution version the first time
+    img.dataset.hi = '1';
+    img.onload = () => { img.onload = null; center(); };
+    img.src = imgUrl(m.path, 4096);
+  }
+  center();
+};
+
+/* ---------- keyboard ---------- */
+document.addEventListener('keydown', e => {
+  if (!$('#viewer').classList.contains('hidden')) {
+    if (e.key === 'Escape') closeViewer();
+    else if (e.key === 'ArrowLeft') vStep(-1);
+    else if (e.key === 'ArrowRight') vStep(1);
+    else if (e.key === ' ') { e.preventDefault(); $('#vtoggle').click(); }
+    return;
+  }
+  const inSwiper = !$('#swiper').classList.contains('hidden'), inGroup = !$('#groupView').classList.contains('hidden');
+  if (!inSwiper && !inGroup) return;
+  if (e.key === 'Backspace' || (e.key === 'z' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); undo(); }
+  else if (inSwiper && e.key === 'ArrowRight') decide('keep');
+  else if (inSwiper && e.key === 'ArrowLeft') decide('delete');
+  else if (inGroup && e.key === 'Enter') applyGroup();
+});
 $('#btnKeep').onclick = () => decide('keep');
 $('#btnDel').onclick = () => decide('delete');
-$('#btnUndo').onclick = undo;
-document.addEventListener('keydown', e => {
-  if ($('#swiper').classList.contains('hidden')) return;
-  if (e.key === 'ArrowRight') decide('keep');
-  else if (e.key === 'ArrowLeft') decide('delete');
-  else if (e.key === 'Backspace' || (e.key === 'z' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); undo(); }
-});
+$('#btnUndo').onclick = $('#gUndo').onclick = undo;
 
 renderChips();
 browse('');

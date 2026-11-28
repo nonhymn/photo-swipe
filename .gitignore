@@ -2,3 +2,5 @@
 kept.json
 __pycache__/
 .venv/
+hash_cache.json
+hash_cache.tmp

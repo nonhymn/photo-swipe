@@ -24,10 +24,15 @@ import secrets
 import socket
 import sys
 import threading
+import time
 import traceback
+from collections import namedtuple
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+import similar
 
 try:
     from PIL import Image, ImageOps
@@ -82,10 +87,26 @@ IGNORED_DIRS = {"@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volum
 DELETE_MODE = os.getenv("DELETE_MODE", "delete").lower()  # "delete" (permanent) or "trash"
 TRASH_DIR = os.getenv("TRASH_DIR", "_photo_swipe_trash").strip("/\\")
 STATE_FILE = Path(os.getenv("STATE_FILE", BASE_DIR / "kept.json"))
+HASH_CACHE_FILE = Path(os.getenv("HASH_CACHE_FILE", STATE_FILE.with_name("hash_cache.json")))
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 
 
 # --------------------------------------------------------------------------- storage
+Entry = namedtuple("Entry", "name is_dir size mtime")
+
+
+def _entry(e):
+    """Build an Entry from an os/smbclient DirEntry, tolerating unreadable files."""
+    try:
+        is_dir = e.is_dir()
+        if is_dir:
+            return Entry(e.name, True, 0, 0.0)
+        st = e.stat()
+        return Entry(e.name, False, st.st_size, st.st_mtime)
+    except OSError:
+        return Entry(e.name, False, 0, 0.0)
+
+
 class SMBStorage:
     """Talks to the SMB share directly (no need to mount it)."""
 
@@ -143,6 +164,7 @@ class SMBStorage:
             sys.exit(f"\nCouldn't connect to the SMB server.\n  {type(result['error']).__name__}: {msg}\n\n{hint}")
         print("Connected.")
         self.label = f"smb://{self.server}/{self.share}"
+        self.hidden_at_root = set()
 
     def _unc(self, rel: str) -> str:
         base = f"\\\\{self.server}\\{self.share}"
@@ -150,7 +172,7 @@ class SMBStorage:
 
     def scandir(self, rel):
         for e in self.c.scandir(self._unc(rel), **self.kw):
-            yield e.name, e.is_dir()
+            yield _entry(e)
 
     def read(self, rel) -> bytes:
         with self.c.open_file(self._unc(rel), mode="rb", **self.kw) as f:
@@ -175,13 +197,19 @@ class LocalStorage:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
         self.label = str(self.root)
+        # On Android shared storage, "Android/" holds app data Termux mostly can't read.
+        is_phone = (self.root / "Android").is_dir() and (self.root / "DCIM").is_dir()
+        self.hidden_at_root = {"Android"} if is_phone else set()
+        if not self.root.is_dir():
+            sys.exit(f"LOCAL_ROOT folder not found or not readable: {self.root}")
 
     def _p(self, rel):
         return self.root / rel if rel else self.root
 
     def scandir(self, rel):
-        for e in os.scandir(self._p(rel)):
-            yield e.name, e.is_dir()
+        with os.scandir(self._p(rel)) as it:
+            for e in it:
+                yield _entry(e)
 
     def read(self, rel):
         return self._p(rel).read_bytes()
@@ -219,8 +247,10 @@ def is_image(name: str) -> bool:
     return posixpath.splitext(name)[1].lower() in IMAGE_EXT and not name.startswith("._")
 
 
-def visible_dir(name: str) -> bool:
-    return not name.startswith(".") and name not in IGNORED_DIRS and name != TRASH_DIR
+def visible_dir(name: str, parent: str = None) -> bool:
+    if name.startswith(".") or name in IGNORED_DIRS or name == TRASH_DIR:
+        return False
+    return not (parent == "" and name in storage.hidden_at_root)
 
 
 def join(a, b):
@@ -253,32 +283,189 @@ def api_config(q):
 def api_browse(q):
     path = clean(q.get("path", [""])[0])
     folders, images = [], 0
-    for name, is_dir in storage.scandir(path):
-        if is_dir and visible_dir(name):
-            folders.append(name)
-        elif not is_dir and is_image(name):
+    for e in storage.scandir(path):
+        if e.is_dir and visible_dir(e.name, path):
+            folders.append(e.name)
+        elif not e.is_dir and is_image(e.name):
             images += 1
     return {"path": path, "folders": sorted(folders, key=str.lower), "image_count": images}
 
 
-def api_photos(q):
-    recursive = as_bool(q.get("recursive", [None])[0], False)
-    kept = load_kept() if as_bool(q.get("skip_kept", [None])[0], True) else set()
-    found = set()
+def list_photos(folders, recursive):
+    """Walk the chosen folders. Unreadable folders are skipped and reported, not fatal."""
+    found, skipped = {}, []
 
     def walk(rel):
-        for name, is_dir in storage.scandir(rel):
-            p = join(rel, name)
-            if is_dir:
-                if recursive and visible_dir(name):
+        try:
+            entries = list(storage.scandir(rel))
+        except OSError as e:
+            skipped.append(f"{rel or '(root)'}: {e.strerror or e}")
+            return
+        for e in entries:
+            p = join(rel, e.name)
+            if e.is_dir:
+                if recursive and visible_dir(e.name, rel):
                     walk(p)
-            elif is_image(name) and p not in kept:
-                found.add(p)
+            elif is_image(e.name):
+                found[p] = {"path": p, "size": e.size, "mtime": e.mtime}
 
-    for f in dict.fromkeys(clean(f) for f in q.get("folder", [])):
+    for f in dict.fromkeys(clean(f) for f in folders):
         walk(f)
-    return {"photos": sorted(found, key=str.lower), "skipped_kept": len(kept)}
+    return sorted(found.values(), key=lambda x: x["path"].lower()), skipped
 
+
+# ---- fingerprint cache: path -> {size, mtime, sha, dh, w, h}; reused while size+mtime match
+_cache_lock = threading.Lock()
+try:
+    _hash_cache = json.loads(HASH_CACHE_FILE.read_text())
+except (FileNotFoundError, ValueError):
+    _hash_cache = {}
+
+
+def save_hash_cache():
+    with _cache_lock:
+        data = json.dumps(_hash_cache, separators=(",", ":"))
+    tmp = HASH_CACHE_FILE.with_suffix(".tmp")
+    tmp.write_text(data)
+    os.replace(tmp, HASH_CACHE_FILE)
+
+
+def forget_hash(path):
+    with _cache_lock:
+        _hash_cache.pop(path, None)
+
+
+class ScanJob:
+    """Background scan: list photos, fingerprint them, group duplicates/similar ones."""
+
+    def __init__(self, folders, recursive, skip_kept, level):
+        self.args = (folders, recursive, skip_kept, level)
+        self.cancelled = False
+        self.state = {"status": "running", "phase": "Finding photos…", "done": 0, "total": 0}
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _progress(self, phase, done, total):
+        self.state.update(phase=phase, done=done, total=total)
+
+    def _run(self):
+        try:
+            self.state.update(status="done", result=self._scan())
+        except Exception as e:
+            traceback.print_exc()
+            self.state.update(status="error", error=f"{type(e).__name__}: {e}")
+
+    def _fingerprint_all(self, photos):
+        todo = []
+        with _cache_lock:
+            for p in photos:
+                c = _hash_cache.get(p["path"])
+                if c and c["size"] == p["size"] and c["mtime"] == p["mtime"]:
+                    p.update(sha=c["sha"], dh=c["dh"], w=c["w"], h=c["h"])
+                else:
+                    todo.append(p)
+        total, done, last_save = len(photos), len(photos) - len(todo), time.time()
+        self._progress("Analysing photos…", done, total)
+
+        def work(p):
+            if self.cancelled:
+                return p, None
+            try:
+                return p, similar.fingerprint(storage.read(p["path"]))
+            except OSError as e:
+                return p, e
+
+        workers = 2 if isinstance(storage, SMBStorage) else min(4, os.cpu_count() or 2)
+        with ThreadPoolExecutor(workers) as pool:
+            for p, fp in pool.map(work, todo):
+                done += 1
+                if isinstance(fp, dict):
+                    p.update(fp)
+                    with _cache_lock:
+                        _hash_cache[p["path"]] = {"size": p["size"], "mtime": p["mtime"], **fp}
+                else:
+                    p["unreadable"] = True
+                if time.time() - last_save > 20:  # survive the app being killed mid-scan
+                    save_hash_cache()
+                    last_save = time.time()
+                self._progress("Analysing photos…", done, total)
+        if todo:
+            save_hash_cache()
+        if self.cancelled:
+            raise RuntimeError("Scan cancelled")
+
+    def _scan(self):
+        folders, recursive, skip_kept, level = self.args
+        photos, skipped = list_photos(folders, recursive)
+        kept = load_kept() if skip_kept else set()
+        groups = []
+        if level != "off" and photos:
+            self._fingerprint_all(photos)
+            photos = [p for p in photos if not p.get("unreadable")]
+            self._progress("Comparing photos…", 0, len(photos))
+            raw = similar.group(photos, level, lambda d, t: self._progress("Comparing photos…", d, t))
+            for idx in raw:
+                members = sorted((photos[i] for i in idx), key=lambda p: (p["mtime"], p["path"]))
+                if skip_kept and all(m["path"] in kept for m in members):
+                    continue
+                groups.append(self._describe(members, kept))
+            groups.sort(key=lambda g: g["members"][0]["path"].lower())
+
+        # Photos in a group are shown with their group; groups made only of already-kept
+        # photos were dropped above, and their members are excluded below via `kept`.
+        in_groups = {m["path"] for g in groups for m in g["members"]}
+        singles = [{"type": "photo", "path": p["path"]} for p in photos
+                   if p["path"] not in in_groups and p["path"] not in kept]
+        return {"items": groups + singles, "photo_count": len(photos), "group_count": len(groups),
+                "skipped_dirs": skipped}
+
+    @staticmethod
+    def _describe(members, kept):
+        # Number the sets of byte-identical files so the UI can label them.
+        sha_ids, counts = {}, {}
+        for m in members:
+            counts[m["sha"]] = counts.get(m["sha"], 0) + 1
+        out, seen = [], set()
+        for m in members:
+            same = counts[m["sha"]] > 1
+            if same and m["sha"] not in sha_ids:
+                sha_ids[m["sha"]] = len(sha_ids) + 1
+            # Suggest deleting extra identical copies; keep the oldest of each set.
+            suggest = "delete" if same and m["sha"] in seen else "keep"
+            seen.add(m["sha"])
+            out.append({"path": m["path"], "size": m["size"], "mtime": m["mtime"], "w": m.get("w"),
+                        "h": m.get("h"), "copy_set": sha_ids.get(m["sha"]) if same else None,
+                        "kept_before": m["path"] in kept, "suggest": suggest})
+        kind = "exact" if len(counts) == 1 else "similar"
+        return {"type": "group", "kind": kind, "members": out}
+
+
+_job = None
+
+
+def api_scan_start(body):
+    global _job
+    if not isinstance(body, dict):
+        raise ApiError(400, "Expected JSON body")
+    level = body.get("level", "normal")
+    if level not in ("off", "exact", *similar.LEVELS):
+        raise ApiError(400, f"Unknown grouping level: {level}")
+    if _job:
+        _job.cancelled = True
+    _job = ScanJob(list(body.get("folders") or []), bool(body.get("recursive")),
+                   bool(body.get("skip_kept", True)), level)
+    return {"ok": True}
+
+
+def api_scan_status(q):
+    if not _job:
+        raise ApiError(404, "No scan has been started")
+    return _job.state
+
+
+def api_scan_cancel(body):
+    if _job:
+        _job.cancelled = True
+    return {"ok": True}
 
 def photo_bytes(q):
     """Returns (bytes, content_type)."""
@@ -326,7 +513,10 @@ def api_unkeep(body):
 
 
 def api_delete(body):
-    path = body_path(body)
+    return delete_one(body_path(body))
+
+
+def delete_one(path):
     if not path or not is_image(posixpath.basename(path)):
         raise ApiError(400, "Refusing to delete a non-image")
     if DELETE_MODE == "trash":
@@ -336,13 +526,43 @@ def api_delete(body):
         while storage.exists(dest):
             dest, n = join(TRASH_DIR, f"{stem} ({n}){ext}"), n + 1
         storage.rename(path, dest)
+        forget_hash(path)
         return {"ok": True, "moved_to": dest}
     storage.remove(path)
+    forget_hash(path)
     return {"ok": True}
 
 
-GET_ROUTES = {"/api/config": api_config, "/api/browse": api_browse, "/api/photos": api_photos}
-POST_ROUTES = {"/api/keep": api_keep, "/api/unkeep": api_unkeep, "/api/delete": api_delete}
+def api_decide(body):
+    """Apply a group decision: {"keep": [paths], "delete": [paths]}. Reports per-file results."""
+    if not isinstance(body, dict):
+        raise ApiError(400, "Expected JSON body")
+    keep = [clean(p) for p in body.get("keep") or [] if isinstance(p, str)]
+    delete = [clean(p) for p in body.get("delete") or [] if isinstance(p, str)]
+    if set(keep) & set(delete):
+        raise ApiError(400, "A photo can't be both kept and deleted")
+    results = {}
+    for path in delete:
+        try:
+            delete_one(path)
+            results[path] = "deleted"
+        except Exception as e:  # report and carry on with the rest
+            results[path] = f"error: {type(e).__name__}: {e}"
+    with _lock:
+        kept = load_kept()
+        kept.update(keep)
+        save_kept(kept)
+    results.update({p: "kept" for p in keep})
+    if delete:
+        save_hash_cache()
+    return {"results": results}
+
+
+GET_ROUTES = {"/api/config": api_config, "/api/browse": api_browse, "/api/scan": api_scan_status}
+POST_ROUTES = {
+    "/api/keep": api_keep, "/api/unkeep": api_unkeep, "/api/delete": api_delete, "/api/decide": api_decide,
+    "/api/scan": api_scan_start, "/api/scan/cancel": api_scan_cancel,
+}
 
 
 # --------------------------------------------------------------------------- HTTP server
@@ -457,7 +677,8 @@ if __name__ == "__main__":
         print("Note: Pillow isn't installed, so photos are sent full-size (slower) and may appear sideways.")
     print(f"Photo source: {storage.label}")
     print(f"Delete mode:  {DELETE_MODE}")
-    print(f"\nOpen this on your iPad:  http://{lan_ip()}:{port}\n(Ctrl+C to stop)")
+    print(f"\nOpen this on your iPad:      http://{lan_ip()}:{port}")
+    print(f"Or on this device itself:   http://localhost:{port}\n(Ctrl+C to stop)")
     ThreadingHTTPServer.daemon_threads = True
     try:
         ThreadingHTTPServer((host, port), Handler).serve_forever()

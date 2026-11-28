@@ -95,6 +95,8 @@ class SMBStorage:
         user, pw = os.getenv("SMB_USER"), os.getenv("SMB_PASSWORD")
         # Global defaults so dropped connections reconnect automatically.
         smbclient.ClientConfig(username=user, password=pw)
+        # smbclient defaults every call to port 445, so pass the port explicitly each time.
+        self.kw = {"port": port, "connection_timeout": 15}
         print(f"Connecting to {self.server}:{port} ...")
         try:
             smbclient.register_session(
@@ -119,24 +121,24 @@ class SMBStorage:
         return base + ("\\" + rel.replace("/", "\\") if rel else "")
 
     def scandir(self, rel):
-        for e in self.c.scandir(self._unc(rel)):
+        for e in self.c.scandir(self._unc(rel), **self.kw):
             yield e.name, e.is_dir()
 
     def read(self, rel) -> bytes:
-        with self.c.open_file(self._unc(rel), mode="rb") as f:
+        with self.c.open_file(self._unc(rel), mode="rb", **self.kw) as f:
             return f.read()
 
     def exists(self, rel) -> bool:
-        return self.c.path.exists(self._unc(rel))
+        return self.c.path.exists(self._unc(rel), **self.kw)
 
     def remove(self, rel):
-        self.c.remove(self._unc(rel))
+        self.c.remove(self._unc(rel), **self.kw)
 
     def makedirs(self, rel):
-        self.c.makedirs(self._unc(rel), exist_ok=True)
+        self.c.makedirs(self._unc(rel), exist_ok=True, **self.kw)
 
     def rename(self, src, dst):
-        self.c.rename(self._unc(src), self._unc(dst))
+        self.c.rename(self._unc(src), self._unc(dst), **self.kw)
 
 
 class LocalStorage:

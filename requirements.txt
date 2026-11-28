@@ -1,6 +1,6 @@
-fastapi>=0.110
-uvicorn>=0.29
+# Required for SMB access
 smbprotocol>=1.13
+# Optional but recommended: shrinks + auto-rotates photos so swiping is fast
 Pillow>=10.0
+# Optional: iPhone HEIC photos (may not install on Android/Termux - that's fine)
 pillow-heif>=0.16
-python-dotenv>=1.0

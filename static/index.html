@@ -520,27 +520,35 @@ function paintGroup() {
   $('#gApply').className = del ? 'danger' : 'primary';
   $('#gKeepAll').classList.toggle('hidden', !del);
 }
-// Pick the column count that shows the photos as large as possible.
+// Pick a column count: if the whole group fits on one screen at a usable size, use the
+// layout that shows the photos largest; otherwise use as many usable-width columns as fit
+// and let the grid scroll. Tiles never get narrower than minW or shorter than minH.
 function layoutGrid() {
   const g = $('#grid'); if ($('#groupView').classList.contains('hidden')) return;
   const n = g.children.length; if (!n) return;
-  const Wd = g.clientWidth, H = g.clientHeight, gap = parseFloat(getComputedStyle(g).gap) || 10;
-  const infoH = (g.children[0].offsetHeight - g.children[0].querySelector('.imgwrap').offsetHeight) || 120;
-  let best = { cols: 1, imgh: 0, score: -1 };
-  for (let cols = 1; cols <= n; cols++) {
-    const rows = Math.ceil(n / cols);
-    const tw = (Wd - gap * (cols - 1)) / cols;
-    const imgh = (H - gap * (rows - 1)) / rows - infoH;
-    const score = Math.min(tw, imgh * 4 / 3) * Math.min(imgh, tw * 3 / 4);   // area of a 4:3 photo
-    if (imgh > 0 && score > best.score) best = { cols, imgh, score };
+  for (let pass = 0; pass < 2; pass++) {   // 2nd pass: text wraps differently once columns change
+    const Wd = g.clientWidth, H = g.clientHeight, gap = parseFloat(getComputedStyle(g).gap) || 10;
+    const infoH = Math.max(...[...g.children].slice(0, 6).map(t => t.offsetHeight - t.querySelector('.imgwrap').offsetHeight)) || 120;
+    const minW = Wd < 600 ? 150 : 220;
+    const minH = Math.max(140, Math.min(220, H * 0.35));
+    let best = null;
+    for (let cols = 1; cols <= n; cols++) {
+      const tw = (Wd - gap * (cols - 1)) / cols;
+      if (tw < minW) break;                  // more columns only get narrower
+      const rows = Math.ceil(n / cols);
+      const imgh = (H - gap * (rows - 1)) / rows - infoH;
+      if (imgh < minH) continue;             // wouldn't fit on one screen at a usable size
+      const score = Math.min(tw, imgh * 4 / 3) * Math.min(imgh, tw * 3 / 4);   // area of a 4:3 photo
+      if (!best || score > best.score) best = { cols, imgh, score };
+    }
+    if (!best) {                             // too many to fit: scroll
+      const cols = Math.max(1, Math.min(n, Math.floor((Wd + gap) / (minW + gap))));
+      const tw = (Wd - gap * (cols - 1)) / cols;
+      best = { cols, imgh: Math.min(Math.max(minH, tw * 0.75), H * 0.6) };
+    }
+    g.style.gridTemplateColumns = `repeat(${best.cols}, minmax(0, 1fr))`;
+    g.style.setProperty('--imgh', Math.floor(best.imgh) + 'px');
   }
-  const minH = Math.min(220, H * 0.4);
-  if (best.imgh < minH) {   // too many to fit: scroll instead, keep tiles a usable size
-    best.cols = Math.max(2, Math.floor((Wd + gap) / (Wd < 600 ? 160 : 260)));
-    best.imgh = Math.max(minH, ((Wd - gap * (best.cols - 1)) / best.cols) * 0.8);
-  }
-  g.style.gridTemplateColumns = `repeat(${best.cols}, minmax(0, 1fr))`;
-  g.style.setProperty('--imgh', Math.floor(best.imgh) + 'px');
 }
 addEventListener('resize', () => { layoutGrid(); });
 

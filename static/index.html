@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#111">
+<title>Photo Swipe</title>
+<style>
+  :root { --bg:#111; --panel:#1c1c1e; --line:#2c2c2e; --text:#f2f2f7; --muted:#8e8e93;
+          --keep:#30d158; --del:#ff453a; --accent:#0a84ff; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text);
+              font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; overscroll-behavior:none; }
+  body { display:flex; flex-direction:column; height:100dvh;
+         padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  header { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; flex:1; }
+  header .meta { color:var(--muted); font-size:14px; }
+  button { font:inherit; color:inherit; background:var(--panel); border:1px solid var(--line);
+           border-radius:10px; padding:10px 16px; cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); font-weight:600; }
+  button:disabled { opacity:.4; }
+  .hidden { display:none !important; }
+
+  /* ---------- folder picker ---------- */
+  #picker { flex:1; display:flex; flex-direction:column; min-height:0; max-width:820px; width:100%; margin:0 auto; padding:16px; gap:12px; }
+  .crumbs { display:flex; flex-wrap:wrap; gap:4px; align-items:center; color:var(--muted); }
+  .crumbs a { color:var(--accent); text-decoration:none; padding:4px 2px; }
+  .here { display:flex; align-items:center; gap:12px; background:var(--panel); border-radius:12px; padding:12px 14px; }
+  .here span { flex:1; color:var(--muted); }
+  #folders { flex:1; overflow:auto; background:var(--panel); border-radius:12px; -webkit-overflow-scrolling:touch; }
+  .row { display:flex; align-items:center; gap:12px; padding:0 14px; border-bottom:1px solid var(--line); min-height:52px; }
+  .row:last-child { border-bottom:0; }
+  .row input { width:24px; height:24px; accent-color:var(--accent); flex:none; }
+  .row .name { flex:1; padding:14px 0; cursor:pointer; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .chev { color:var(--muted); }
+  .empty { padding:24px; color:var(--muted); text-align:center; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chip { background:#0a84ff33; color:#9ccaff; border-radius:999px; padding:4px 10px; font-size:14px; }
+  .chip b { margin-left:6px; cursor:pointer; }
+  .opts { display:flex; flex-wrap:wrap; gap:18px; color:var(--muted); }
+  .opts label { display:flex; gap:8px; align-items:center; }
+  .opts input { width:20px; height:20px; accent-color:var(--accent); }
+
+  /* ---------- swiper ---------- */
+  #swiper { flex:1; display:flex; flex-direction:column; min-height:0; }
+  #stack { flex:1; position:relative; margin:16px; min-height:0; }
+  .card { position:absolute; inset:0; border-radius:20px; overflow:hidden; background:#000;
+          box-shadow:0 10px 30px #0008; touch-action:none; user-select:none; -webkit-user-select:none;
+          will-change:transform; }
+  .card img { width:100%; height:100%; object-fit:contain; pointer-events:none; -webkit-user-drag:none; }
+  .card .cap { position:absolute; left:0; right:0; bottom:0; padding:28px 16px 12px; font-size:14px;
+               background:linear-gradient(transparent,#000c); color:#ddd; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .card .loading { position:absolute; inset:0; display:grid; place-items:center; color:var(--muted); }
+  .stamp { position:absolute; top:32px; padding:6px 14px; border:5px solid; border-radius:10px;
+           font-size:40px; font-weight:800; letter-spacing:2px; opacity:0; pointer-events:none; }
+  .stamp.keep { left:28px; color:var(--keep); transform:rotate(-14deg); }
+  .stamp.del  { right:28px; color:var(--del);  transform:rotate(14deg); }
+  .card.under { transform:scale(.95) translateY(12px); }
+  .controls { display:flex; justify-content:center; align-items:center; gap:28px; padding:4px 0 20px; }
+  .round { width:84px; height:84px; border-radius:50%; font-size:38px; padding:0; display:grid; place-items:center; background:var(--panel); }
+  .round.del { color:var(--del); border:2px solid var(--del); }
+  .round.keep { color:var(--keep); border:2px solid var(--keep); }
+  .round.small { width:58px; height:58px; font-size:24px; color:var(--muted); }
+  .round:active { transform:scale(.92); }
+  .hint { text-align:center; color:var(--muted); font-size:13px; padding-bottom:6px; }
+  #done { position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); }
+  #done h2 { color:var(--text); }
+
+  #toast { position:fixed; left:50%; bottom:calc(120px + env(safe-area-inset-bottom)); transform:translateX(-50%);
+           background:#333; color:#fff; padding:10px 18px; border-radius:10px; font-size:15px; opacity:0;
+           transition:opacity .2s; pointer-events:none; max-width:90vw; text-align:center; z-index:9; }
+  #toast.show { opacity:1; }
+  #toast.err { background:#7a1d19; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Photo Swipe</h1>
+  <span class="meta" id="meta"></span>
+  <button id="backBtn" class="hidden">Folders</button>
+</header>
+
+<!-- Folder picker -->
+<section id="picker">
+  <div class="crumbs" id="crumbs"></div>
+  <div class="here">
+    <span id="hereInfo">Loading…</span>
+    <button id="selectHere">Select this folder</button>
+  </div>
+  <div id="folders"></div>
+  <div class="chips" id="chips"></div>
+  <div class="opts">
+    <label><input type="checkbox" id="recursive"> Include subfolders</label>
+    <label><input type="checkbox" id="skipKept" checked> Hide photos I already kept</label>
+  </div>
+  <button class="primary" id="start" disabled>Start swiping</button>
+</section>
+
+<!-- Swiper -->
+<section id="swiper" class="hidden">
+  <div id="stack">
+    <div id="done" class="hidden"><div><h2>All done 🎉</h2><p id="doneInfo"></p><button id="doneBack">Choose more folders</button></div></div>
+  </div>
+  <div class="hint" id="hint">Swipe right to keep, left to delete. Arrow keys work too.</div>
+  <div class="controls">
+    <button class="round del" id="btnDel" title="Delete (←)">✕</button>
+    <button class="round small" id="btnUndo" title="Undo last keep (Backspace)">↶</button>
+    <button class="round keep" id="btnKeep" title="Keep (→)">♥</button>
+  </div>
+</section>
+
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const api = async (url, body) => {
+  const r = await fetch(url, body ? { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) } : {});
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
+  return r.json();
+};
+let toastTimer;
+function toast(msg, err=false) {
+  const t = $('#toast'); t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.className = '', err ? 4000 : 1800);
+}
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+let cfg = {};
+api('/api/config').then(c => {
+  cfg = c;
+  $('#meta').textContent = c.source;
+  if (c.delete_mode === 'trash') $('#hint').textContent = `Swipe right to keep, left to move to “${c.trash_dir}”.`;
+  else $('#hint').textContent = 'Swipe right to keep, left to DELETE PERMANENTLY. Arrow keys work too.';
+}).catch(e => toast(e.message, true));
+
+/* ======================= Folder picker ======================= */
+let cur = '';
+const selected = new Set(JSON.parse(localStorageGet('ps.selected') || '[]'));
+function localStorageGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
+function localStorageSet(k, v) { try { localStorage.setItem(k, v); } catch {} }
+
+async function browse(path) {
+  cur = path;
+  $('#folders').innerHTML = '<div class="empty">Loading…</div>';
+  let d;
+  try { d = await api('/api/browse?path=' + encodeURIComponent(path)); }
+  catch (e) { $('#folders').innerHTML = `<div class="empty">Couldn’t open folder: ${esc(e.message)}</div>`; return; }
+
+  const parts = path ? path.split('/') : [];
+  $('#crumbs').innerHTML = `<a href="#" data-p="">Share</a>` +
+    parts.map((p, i) => ` / <a href="#" data-p="${esc(parts.slice(0, i + 1).join('/'))}">${esc(p)}</a>`).join('');
+  $('#hereInfo').textContent = `${d.image_count} photo${d.image_count === 1 ? '' : 's'} directly in “${parts.at(-1) || 'Share'}”`;
+  $('#selectHere').textContent = selected.has(path) ? '✓ Selected' : 'Select this folder';
+
+  $('#folders').innerHTML = d.folders.length ? d.folders.map(f => {
+    const p = path ? path + '/' + f : f;
+    return `<div class="row"><input type="checkbox" data-sel="${esc(p)}" ${selected.has(p) ? 'checked' : ''}>
+            <span class="name" data-open="${esc(p)}">📁 ${esc(f)}</span><span class="chev">›</span></div>`;
+  }).join('') : '<div class="empty">No subfolders</div>';
+}
+
+function toggle(p, on) { on ? selected.add(p) : selected.delete(p); renderChips(); }
+function renderChips() {
+  localStorageSet('ps.selected', JSON.stringify([...selected]));
+  $('#chips').innerHTML = [...selected].map(p => `<span class="chip">${esc(p || 'Share (root)')}<b data-rm="${esc(p)}">✕</b></span>`).join('');
+  $('#start').disabled = !selected.size;
+  $('#start').textContent = selected.size ? `Start swiping (${selected.size} folder${selected.size > 1 ? 's' : ''})` : 'Select at least one folder';
+  $('#selectHere').textContent = selected.has(cur) ? '✓ Selected' : 'Select this folder';
+  document.querySelectorAll('[data-sel]').forEach(cb => cb.checked = selected.has(cb.dataset.sel));
+}
+
+$('#crumbs').onclick = e => { const a = e.target.closest('a'); if (a) { e.preventDefault(); browse(a.dataset.p); } };
+$('#folders').onclick = e => {
+  if (e.target.dataset.sel !== undefined) toggle(e.target.dataset.sel, e.target.checked);
+  const o = e.target.closest('[data-open]'); if (o) browse(o.dataset.open);
+};
+$('#chips').onclick = e => { if (e.target.dataset.rm !== undefined) toggle(e.target.dataset.rm, false); };
+$('#selectHere').onclick = () => toggle(cur, !selected.has(cur));
+$('#recursive').checked = localStorageGet('ps.recursive') === '1';
+$('#recursive').onchange = e => localStorageSet('ps.recursive', e.target.checked ? '1' : '0');
+
+/* ======================= Swiper ======================= */
+let queue = [], idx = 0, history = [], busy = false, stats = { kept:0, deleted:0 };
+const W = Math.min(2560, Math.round(Math.max(screen.width, screen.height) * (devicePixelRatio || 1)));
+const imgUrl = p => `/api/photo?w=${W}&path=${encodeURIComponent(p)}`;
+
+$('#start').onclick = async () => {
+  $('#start').disabled = true; $('#start').textContent = 'Finding photos…';
+  const qs = [...selected].map(f => 'folder=' + encodeURIComponent(f)).join('&') +
+             `&recursive=${$('#recursive').checked}&skip_kept=${$('#skipKept').checked}`;
+  try {
+    const d = await api('/api/photos?' + qs);
+    queue = d.photos; idx = 0; history = []; stats = { kept:0, deleted:0 };
+    showSwiper(true); render();
+  } catch (e) { toast(e.message, true); }
+  renderChips();
+};
+$('#backBtn').onclick = $('#doneBack').onclick = () => { showSwiper(false); browse(cur); };
+
+function showSwiper(on) {
+  $('#picker').classList.toggle('hidden', on);
+  $('#swiper').classList.toggle('hidden', !on);
+  $('#backBtn').classList.toggle('hidden', !on);
+}
+function updateMeta() {
+  $('#meta').textContent = `${Math.min(idx + 1, queue.length)} / ${queue.length} · kept ${stats.kept} · deleted ${stats.deleted}`;
+}
+
+function makeCard(p, top) {
+  const c = document.createElement('div');
+  c.className = 'card' + (top ? '' : ' under');
+  c.innerHTML = `<div class="loading">Loading…</div><img alt="">
+    <div class="stamp keep">KEEP</div><div class="stamp del">DELETE</div><div class="cap">${esc(p)}</div>`;
+  const img = c.querySelector('img');
+  img.onload = () => c.querySelector('.loading').remove();
+  img.onerror = () => c.querySelector('.loading').textContent = 'Couldn’t load this photo';
+  img.src = imgUrl(p);
+  if (top) attachDrag(c);
+  return c;
+}
+
+function render() {
+  document.querySelectorAll('#stack .card').forEach(c => c.remove());
+  const done = idx >= queue.length;
+  $('#done').classList.toggle('hidden', !done);
+  $('#doneInfo').textContent = queue.length ? `Kept ${stats.kept}, deleted ${stats.deleted}.` : 'No photos to review in those folders.';
+  ['#btnDel', '#btnKeep'].forEach(b => $(b).disabled = done);
+  $('#btnUndo').disabled = !history.length;
+  if (!done) {
+    if (queue[idx + 1]) $('#stack').append(makeCard(queue[idx + 1], false));
+    $('#stack').append(makeCard(queue[idx], true));
+    if (queue[idx + 2]) new Image().src = imgUrl(queue[idx + 2]); // prefetch
+  }
+  updateMeta();
+}
+
+function setStamps(card, dx) {
+  const t = Math.min(1, Math.abs(dx) / (card.offsetWidth * 0.25));
+  card.querySelector('.stamp.keep').style.opacity = dx > 0 ? t : 0;
+  card.querySelector('.stamp.del').style.opacity = dx < 0 ? t : 0;
+}
+
+function attachDrag(card) {
+  let sx = 0, sy = 0, dx = 0, dy = 0, active = false;
+  card.addEventListener('pointerdown', e => {
+    if (busy) return;
+    active = true; sx = e.clientX; sy = e.clientY; dx = dy = 0;
+    card.setPointerCapture(e.pointerId); card.style.transition = 'none';
+  });
+  card.addEventListener('pointermove', e => {
+    if (!active) return;
+    dx = e.clientX - sx; dy = e.clientY - sy;
+    card.style.transform = `translate(${dx}px, ${dy * 0.3}px) rotate(${dx / 18}deg)`;
+    setStamps(card, dx);
+  });
+  const end = () => {
+    if (!active) return; active = false;
+    const th = card.offsetWidth * 0.25;
+    if (dx > th) decide('keep');
+    else if (dx < -th) decide('delete');
+    else { card.style.transition = 'transform .25s'; card.style.transform = ''; setStamps(card, 0); }
+  };
+  card.addEventListener('pointerup', end);
+  card.addEventListener('pointercancel', end);
+}
+
+function decide(action) {
+  if (busy || idx >= queue.length) return;
+  busy = true;
+  const card = document.querySelector('#stack .card:last-of-type');
+  const path = queue[idx];
+  const dir = action === 'keep' ? 1 : -1;
+  history.push({ path, action });
+  setStamps(card, dir * 999);
+  card.style.transition = 'transform .3s ease-in';
+  card.style.transform = `translate(${dir * window.innerWidth * 1.2}px, 40px) rotate(${dir * 30}deg)`;
+
+  if (action === 'keep') {
+    stats.kept++;
+    api('/api/keep', { path }).catch(e => toast('Couldn’t save “kept” state: ' + e.message, true));
+  } else {
+    stats.deleted++;
+    api('/api/delete', { path }).catch(e => {
+      // Deletion failed: put the photo back so it comes up again next.
+      stats.deleted--; queue.splice(idx, 0, path); render();
+      toast('Delete failed: ' + e.message, true);
+    });
+  }
+  setTimeout(() => { idx++; busy = false; render(); }, 300);
+}
+
+function undo() {
+  if (busy || !history.length) return;
+  const last = history.at(-1);
+  if (last.action === 'delete') { toast(cfg.delete_mode === 'trash' ? `Already moved to “${cfg.trash_dir}” — restore it from there.` : 'Deleted photos can’t be restored.', true); return; }
+  history.pop();
+  idx--;
+  if (queue[idx] !== last.path) queue.splice(idx, 0, last.path);
+  stats.kept--;
+  api('/api/unkeep', { path: last.path }).catch(() => {});
+  render();
+}
+
+$('#btnKeep').onclick = () => decide('keep');
+$('#btnDel').onclick = () => decide('delete');
+$('#btnUndo').onclick = undo;
+document.addEventListener('keydown', e => {
+  if ($('#swiper').classList.contains('hidden')) return;
+  if (e.key === 'ArrowRight') decide('keep');
+  else if (e.key === 'ArrowLeft') decide('delete');
+  else if (e.key === 'Backspace' || (e.key === 'z' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); undo(); }
+});
+
+renderChips();
+browse('');
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+.env
+kept.json
+__pycache__/
+.venv/

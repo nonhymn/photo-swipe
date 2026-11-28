@@ -106,6 +106,18 @@
   .tile.delete .toggle { color:var(--del); border-color:var(--del); }
   .gcontrols { display:flex; justify-content:center; align-items:center; gap:12px; padding:12px 12px 20px; flex-wrap:wrap; }
 
+  /* ---------- trash ---------- */
+  #trashView { flex:1; display:flex; flex-direction:column; min-height:0; padding:12px 16px; gap:10px; max-width:1200px; width:100%; margin:0 auto; }
+  .trashHead { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+  #trashTitle { flex:1; min-width:200px; }
+  #trashTitle small { display:block; color:var(--muted); font-size:13px; margin-top:2px; }
+  #trashGrid { flex:1; min-height:0; overflow:auto; display:grid; gap:10px; align-content:start;
+               grid-template-columns:repeat(auto-fill, minmax(min(100%, 220px), 1fr)); -webkit-overflow-scrolling:touch; }
+  #trashGrid .tile { border-color:var(--line); }
+  #trashGrid .imgwrap { height:180px; cursor:default; }
+  #trashGrid .acts { display:flex; gap:8px; padding:8px 10px 10px; }
+  #trashGrid .acts button { flex:1; padding:8px 4px; font-size:14px; }
+
   /* ---------- full-screen viewer ---------- */
   #viewer { position:fixed; inset:0; background:#000; z-index:8; display:flex; flex-direction:column;
             padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
@@ -150,6 +162,7 @@
 <header>
   <h1>Photo Swipe</h1>
   <span class="meta" id="meta"></span>
+  <button id="trashBtn" class="hidden">🗑 Trash</button>
   <button id="backBtn" class="hidden">Folders</button>
 </header>
 
@@ -215,6 +228,15 @@
   </div>
 </section>
 
+<!-- Trash -->
+<section id="trashView" class="hidden">
+  <div class="trashHead">
+    <div id="trashTitle"></div>
+    <button id="trashEmpty" class="danger">Empty trash</button>
+  </div>
+  <div id="trashGrid"></div>
+</section>
+
 <!-- Full-screen viewer for group photos -->
 <div id="viewer" class="hidden">
   <div class="vtop"><span id="vinfo"></span><button id="vclose">Close</button></div>
@@ -250,8 +272,9 @@ const W = Math.min(2560, Math.round(Math.max(screen.width, screen.height) * (dev
 const imgUrl = (p, w = W) => `/api/photo?w=${w}&path=${encodeURIComponent(p)}`;
 
 function show(id) {
-  for (const s of ['#picker', '#scanning', '#swiper', '#groupView']) $(s).classList.toggle('hidden', s !== id);
+  for (const s of ['#picker', '#scanning', '#swiper', '#groupView', '#trashView']) $(s).classList.toggle('hidden', s !== id);
   $('#backBtn').classList.toggle('hidden', id === '#picker');
+  $('#trashBtn').classList.toggle('hidden', cfg.delete_mode !== 'trash' || id === '#trashView' || id === '#scanning');
 }
 
 let cfg = {};
@@ -259,8 +282,9 @@ api('/api/config').then(c => {
   cfg = c;
   $('#meta').textContent = c.source;
   $('#hint').textContent = c.delete_mode === 'trash'
-    ? `Swipe right to keep, left to move to “${c.trash_dir}”. Skip to decide later.`
+    ? `Swipe right to keep, left to delete (restorable for ${c.trash_days} days). Skip to decide later.`
     : 'Swipe right to keep, left to DELETE PERMANENTLY. Skip to decide later.';
+  $('#trashBtn').classList.toggle('hidden', c.delete_mode !== 'trash' || $('#picker').classList.contains('hidden'));
 }).catch(e => toast(e.message, true));
 
 /* ======================= Folder picker ======================= */
@@ -435,7 +459,8 @@ function decide(action) {
     setTimeout(() => { idx++; busy = false; render(); }, 300);
     return;
   }
-  history.push({ item, kept: action === 'keep' ? [path] : [], deleted: action === 'keep' ? [] : [path] });
+  const entry = { item, kept: action === 'keep' ? [path] : [], deleted: action === 'keep' ? [] : [path], trashed: {} };
+  history.push(entry);
   setStamps(card, dir * 999);
   card.style.transform = `translate(${dir * window.innerWidth * 1.2}px, 40px) rotate(${dir * 30}deg)`;
   if (action === 'keep') {
@@ -443,8 +468,8 @@ function decide(action) {
     api('/api/keep', { path }).catch(e => toast('Couldn’t save “kept” state: ' + e.message, true));
   } else {
     stats.deleted++;
-    api('/api/delete', { path }).catch(e => {
-      stats.deleted--; history.pop(); queue.splice(idx, 0, item); render();   // put it back
+    entry.pending = api('/api/delete', { path }).then(r => { if (r.trashed) entry.trashed[path] = r.trashed; }).catch(e => {
+      stats.deleted--; history.splice(history.indexOf(entry), 1); queue.splice(idx, 0, item); render();   // put it back
       toast('Delete failed: ' + e.message, true);
     });
   }
@@ -540,11 +565,11 @@ async function applyGroup() {
   if (!keep.length && !confirm(`Delete all ${del.length} photos in this group?`)) return;
   busy = true; $('#gApply').disabled = true;
   try {
-    const { results } = await api('/api/decide', { keep, delete: del });
+    const { results, trashed } = await api('/api/decide', { keep, delete: del });
     const failed = del.filter(p => results[p] !== 'deleted');
     const deleted = del.filter(p => results[p] === 'deleted');
     stats.kept += keep.length; stats.deleted += deleted.length;
-    history.push({ item: g, kept: keep, deleted });
+    history.push({ item: g, kept: keep, deleted, trashed: trashed || {} });
     if (failed.length) toast(`Couldn’t delete ${failed.length}: ${results[failed[0]]}`, true, 6000);
     idx++;
   } catch (e) { toast('Failed: ' + e.message, true); }
@@ -553,13 +578,26 @@ async function applyGroup() {
 }
 
 /* ---------- undo (only decisions with no deletions) ---------- */
-function undo() {
+async function undo() {
   if (busy || !history.length) return;
   const last = history.at(-1);
   if (last.deleted.length) {
-    toast(cfg.delete_mode === 'trash' ? `Deleted photos were moved to “${cfg.trash_dir}” — restore them from there.`
-                                      : 'Deleted photos can’t be restored.', true);
-    return;
+    if (cfg.delete_mode !== 'trash') { toast('Permanently deleted photos can’t be restored.', true); return; }
+    busy = true;
+    try {
+      await last.pending;   // the delete request may still be in flight
+      for (const orig of last.deleted) {
+        const t = last.trashed[orig];
+        if (!t) throw new Error('This photo wasn’t trashed, so it can’t be restored');
+        const { restored } = await api('/api/restore', { path: t });
+        if (restored !== orig) {   // a new photo took its name meanwhile: follow the rename
+          if (last.item.type === 'photo') last.item.path = restored;
+          else last.item.members.forEach(m => { if (m.path === orig) m.path = restored; });
+        }
+      }
+    } catch (e) { busy = false; toast('Undo failed: ' + e.message, true); return; }
+    busy = false;
+    stats.deleted -= last.deleted.length;
   }
   history.pop();
   idx--;
@@ -569,6 +607,56 @@ function undo() {
   last.kept.forEach(path => api('/api/unkeep', { path }).catch(() => {}));
   render();
 }
+
+/* ---------- trash ---------- */
+const daysLeft = exp => Math.max(0, Math.ceil((exp * 1000 - Date.now()) / 86400000));
+async function openTrash() {
+  closeViewer(); show('#trashView');
+  $('#trashTitle').textContent = 'Loading…'; $('#trashGrid').innerHTML = '';
+  let d;
+  try { d = await api('/api/trash'); } catch (e) { $('#trashTitle').textContent = 'Couldn’t load the trash: ' + e.message; return; }
+  const n = d.items.length;
+  $('#trashTitle').innerHTML = `<b>Trash</b> · ${n} photo${n === 1 ? '' : 's'}
+    <small>Restoring puts a photo back where it was. Photos are deleted for good after ${d.trash_days} days.
+    On Android they also appear in your gallery’s “Recently deleted”; photos restored or deleted there disappear from this list.</small>`;
+  $('#trashEmpty').classList.toggle('hidden', !n);
+  $('#trashGrid').innerHTML = n ? d.items.map(it => {
+    const name = it.original.slice(it.original.lastIndexOf('/') + 1);
+    const folder = it.original.includes('/') ? it.original.slice(0, it.original.lastIndexOf('/')) : '(top)';
+    return `<div class="tile" data-path="${esc(it.path)}">
+      <div class="imgwrap"><div class="loading">Loading…</div>
+        <img alt="" src="${imgUrl(it.path, 600)}" onload="this.previousElementSibling.remove()" onerror="this.previousElementSibling.textContent='Failed to load'"></div>
+      <div class="info"><b>${esc(name)}</b><br>Deleted ${esc(fmtDate(it.trashed_at))} · ${daysLeft(it.expires)} days left
+        <span class="path" title="${esc(it.original)}">&lrm;${esc(folder)}&lrm;</span></div>
+      <div class="acts"><button data-restore>Restore</button><button data-purge class="danger">Delete now</button></div></div>`;
+  }).join('') : '<div class="empty">The trash is empty.</div>';
+}
+$('#trashBtn').onclick = openTrash;
+$('#trashGrid').onclick = async e => {
+  const tile = e.target.closest('.tile'); if (!tile) return;
+  const path = tile.dataset.path;
+  try {
+    if (e.target.closest('[data-restore]')) {
+      const { restored } = await api('/api/restore', { path });
+      toast('Restored to ' + restored);
+    } else if (e.target.closest('[data-purge]')) {
+      if (!confirm('Delete this photo permanently? This can’t be undone.')) return;
+      const { results } = await api('/api/trash/empty', { paths: [path] });
+      if (results[path] !== 'deleted') throw new Error(results[path]);
+    } else return;
+    openTrash();
+  } catch (err) { toast(err.message, true); }
+};
+$('#trashEmpty').onclick = async () => {
+  const n = document.querySelectorAll('#trashGrid .tile').length;
+  if (!confirm(`Permanently delete all ${n} photos in the trash? This can’t be undone.`)) return;
+  try {
+    const { results } = await api('/api/trash/empty', { all: true });
+    const failed = Object.values(results).filter(r => r !== 'deleted').length;
+    if (failed) toast(`${failed} couldn’t be deleted`, true);
+    openTrash();
+  } catch (e) { toast(e.message, true); }
+};
 
 /* ---------- full-screen viewer ---------- */
 let vIndex = 0;

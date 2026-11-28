@@ -31,6 +31,27 @@ The first scan reads every photo once, which can take a few minutes for thousand
 phone. Results are cached in `hash_cache.json`, so later scans only read new or changed photos.
 Grouping by similarity needs Pillow; exact duplicates work without it.
 
+## Deleting and the trash
+
+By default (`DELETE_MODE=trash`), swiping left doesn't delete a photo straight away. It renames it
+**in the same folder** to `.trashed-<expiry>-<original name>`, the same naming Android uses for its
+own trash:
+
+- **On Android** (tested on a OnePlus with Android 16), the photo immediately moves to your gallery
+  app's **Recently deleted**, with the days left shown, and restoring it there puts it back in its
+  original folder. Android deletes it for good when it expires. This naming isn't an official
+  Android API, so other phones or Android versions might not pick it up; the app's own trash
+  (below) works either way.
+- **The app's 🗑 Trash screen** lists photos the app trashed, with **Restore**, **Delete now** and
+  **Empty trash**. Photos you restore or delete from the gallery's Recently deleted drop off it.
+- **↶ Undo works for deletes**, by restoring the photo.
+- When the app starts, it permanently deletes photos it trashed that are past their expiry date.
+  That's a backup on Android, and the only clean-up on an SMB server (which has no system trash).
+- Trashed photos are hidden files, so they never show up in scans.
+
+Space is only freed once a photo is deleted for good. Set `DELETE_MODE=delete` for immediate,
+permanent deletion instead.
+
 ## Using photos on the same Android phone
 
 Instead of an SMB server, the app can work directly on the phone's own storage:
@@ -91,7 +112,7 @@ SMB_SHARE=photos
 SMB_USER=alex
 SMB_PASSWORD='my secret password'
 APP_PASSWORD='pick-anything'
-DELETE_MODE=delete
+DELETE_MODE=trash
 ```
 
 | Variable | Meaning |
@@ -100,7 +121,8 @@ DELETE_MODE=delete
 | `SMB_SHARE` | Share name only, e.g. `photos` for `smb://192.168.1.50/photos/2024`; you pick subfolders in the app |
 | `SMB_USER`, `SMB_PASSWORD` | The account you log in to the share with. Put values with spaces or `#` in single quotes |
 | `APP_PASSWORD` | Optional (recommended) password Safari asks for. Any username works. Without it, anyone on your Wi-Fi could delete photos |
-| `DELETE_MODE` | `delete` (default) = permanent delete; `trash` = move to `_photo_swipe_trash` at the share root |
+| `DELETE_MODE` | `trash` (default) = restorable soft delete (see below); `delete` = permanent delete |
+| `TRASH_DAYS` | How long trashed photos are kept before being deleted for good (default `30`) |
 | `LOCAL_ROOT` | Use a local folder (e.g. phone storage) instead of SMB; comment out `SMB_SERVER` |
 | `SMB_PORT` | SMB port if not 445 |
 | `SMB_AUTH` | Set to `ntlm` to force NTLM login (some servers need it) |
@@ -111,7 +133,7 @@ DELETE_MODE=delete
 ## Notes
 
 - Kept photos are remembered in `kept.json`, so they're skipped next time (untick "Hide photos I already kept" to see them again).
-- The ↶ button undoes a *keep* (or a group where nothing was deleted). Deletes can't be undone in `delete` mode.
+- The ↶ button undoes the last decision, including deletes in `trash` mode (the photo is restored).
 - **Skip** (on any photo or group, or the ↓ key) moves on without recording anything; skipped photos come back on the next scan. Skips can be undone with ↶.
 - With Pillow installed, photos are downscaled and auto-rotated before sending. Without it, they're sent full-size, which is slower and may show some sideways.
 - HEIC needs `pillow-heif`, which may not install on Android.

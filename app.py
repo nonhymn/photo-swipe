@@ -82,11 +82,21 @@ if os.getenv("SMB_DEBUG", "").lower() in ("1", "true", "yes"):
 
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 # Folders that NAS devices/OSes create and that you never want to browse
-IGNORED_DIRS = {"@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information", ".Trashes"}
+IGNORED_DIRS = {"@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information", ".Trashes",
+                "_photo_swipe_trash"}  # the last one is from an older version of this app
 
-DELETE_MODE = os.getenv("DELETE_MODE", "delete").lower()  # "delete" (permanent) or "trash"
-TRASH_DIR = os.getenv("TRASH_DIR", "_photo_swipe_trash").strip("/\\")
+# "trash" (default): swipe left renames the photo in place to .trashed-<expiry>-<name>, the same
+#   convention Android uses for its own trash, so on Android it shows up in the gallery's
+#   "Recently deleted" and can be restored to its original folder. Expired items are deleted
+#   permanently (by Android, and by this app at startup as a backup).
+# "delete": permanent deletion straight away.
+DELETE_MODE = os.getenv("DELETE_MODE", "trash").lower()
+if DELETE_MODE not in ("trash", "delete"):
+    sys.exit(f"DELETE_MODE must be 'trash' or 'delete' (got '{DELETE_MODE}'). See README.md.")
+TRASH_DAYS = float(os.getenv("TRASH_DAYS", "30"))
+TRASHED_RE = re.compile(r"^\.trashed-(\d+)-(.+)$")
 STATE_FILE = Path(os.getenv("STATE_FILE", BASE_DIR / "kept.json"))
+TRASH_FILE = STATE_FILE.with_name("trash.json")  # what this app trashed, and from where
 HASH_CACHE_FILE = Path(os.getenv("HASH_CACHE_FILE", STATE_FILE.with_name("hash_cache.json")))
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 
@@ -244,11 +254,18 @@ def clean(rel: str) -> str:
 
 
 def is_image(name: str) -> bool:
-    return posixpath.splitext(name)[1].lower() in IMAGE_EXT and not name.startswith("._")
+    """Visible image files only: hidden files (incl. .trashed-… and .pending-…) are excluded."""
+    return posixpath.splitext(name)[1].lower() in IMAGE_EXT and not name.startswith(".")
+
+
+def trashed_original_name(name: str):
+    """'.trashed-1795908041-IMG_1.jpg' -> 'IMG_1.jpg' (None if not a trashed image name)."""
+    m = TRASHED_RE.match(name)
+    return m.group(2) if m and is_image(m.group(2)) else None
 
 
 def visible_dir(name: str, parent: str = None) -> bool:
-    if name.startswith(".") or name in IGNORED_DIRS or name == TRASH_DIR:
+    if name.startswith(".") or name in IGNORED_DIRS:
         return False
     return not (parent == "" and name in storage.hidden_at_root)
 
@@ -277,7 +294,7 @@ def save_kept(kept: set):
 
 # --------------------------------------------------------------------------- API
 def api_config(q):
-    return {"source": storage.label, "delete_mode": DELETE_MODE, "trash_dir": TRASH_DIR}
+    return {"source": storage.label, "delete_mode": DELETE_MODE, "trash_days": TRASH_DAYS}
 
 
 def api_browse(q):
@@ -474,7 +491,8 @@ def photo_bytes(q):
         w = int(q.get("w", ["2048"])[0])
     except ValueError:
         w = 2048
-    if not is_image(posixpath.basename(path)):
+    name = posixpath.basename(path)
+    if not (is_image(name) or trashed_original_name(name)):
         raise ApiError(400, "Not an image")
     data = storage.read(path)
     if Image is not None and not path.lower().endswith(".gif"):  # keep animated GIFs as-is
@@ -517,20 +535,133 @@ def api_delete(body):
 
 
 def delete_one(path):
+    """Trash (default) or permanently delete one photo. Returns {"ok", "trashed": new path?}."""
     if not path or not is_image(posixpath.basename(path)):
         raise ApiError(400, "Refusing to delete a non-image")
     if DELETE_MODE == "trash":
-        storage.makedirs(TRASH_DIR)
-        stem, ext = posixpath.splitext(posixpath.basename(path))
-        dest, n = join(TRASH_DIR, stem + ext), 1
-        while storage.exists(dest):
-            dest, n = join(TRASH_DIR, f"{stem} ({n}){ext}"), n + 1
-        storage.rename(path, dest)
-        forget_hash(path)
-        return {"ok": True, "moved_to": dest}
+        return {"ok": True, "trashed": trash_one(path)}
     storage.remove(path)
     forget_hash(path)
     return {"ok": True}
+
+
+# ---- soft delete: rename in place to .trashed-<expiry>-<name> (Android's own convention)
+_trash_lock = threading.Lock()
+
+
+def load_trash() -> dict:
+    try:
+        return json.loads(TRASH_FILE.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def save_trash(records: dict):
+    tmp = TRASH_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(records, indent=1))
+    os.replace(tmp, TRASH_FILE)
+
+
+def trash_one(path):
+    folder, name = posixpath.split(path)
+    expires = int(time.time() + TRASH_DAYS * 86400)
+    dest = join(folder, f".trashed-{expires}-{name}")
+    while storage.exists(dest):  # practically never: same name trashed in the same second
+        expires += 1
+        dest = join(folder, f".trashed-{expires}-{name}")
+    storage.rename(path, dest)
+    forget_hash(path)
+    with _trash_lock:
+        records = load_trash()
+        records[dest] = {"original": path, "trashed_at": int(time.time()), "expires": expires}
+        save_trash(records)
+    return dest
+
+
+def restore_one(trashed):
+    folder, name = posixpath.split(trashed)
+    original = trashed_original_name(name)
+    if not original:
+        raise ApiError(400, "Not a trashed photo")
+    stem, ext = posixpath.splitext(original)
+    target, n = join(folder, original), 1
+    while storage.exists(target):  # don't overwrite a photo that has the same name now
+        target, n = join(folder, f"{stem} ({n}){ext}"), n + 1
+    storage.rename(trashed, target)
+    with _trash_lock:
+        records = load_trash()
+        records.pop(trashed, None)
+        save_trash(records)
+    return target
+
+
+def api_restore(body):
+    return {"ok": True, "restored": restore_one(body_path(body))}
+
+
+def api_trash(q):
+    """Photos this app trashed that are still in the trash (restored/purged ones are dropped)."""
+    with _trash_lock:
+        records = load_trash()
+        live = {p: r for p, r in records.items() if storage.exists(p)}
+        if len(live) != len(records):
+            save_trash(live)
+    items = [{"path": p, **r} for p, r in live.items()]
+    items.sort(key=lambda r: r["trashed_at"], reverse=True)
+    return {"items": items, "trash_days": TRASH_DAYS}
+
+
+def api_trash_empty(body):
+    """Permanently delete trashed photos: {"paths": [...]} or {"all": true}."""
+    if not isinstance(body, dict):
+        raise ApiError(400, "Expected JSON body")
+    with _trash_lock:
+        records = load_trash()
+    paths = list(records) if body.get("all") else [clean(p) for p in body.get("paths") or []]
+    results = {}
+    for p in paths:
+        if not trashed_original_name(posixpath.basename(p)):
+            results[p] = "error: not a trashed photo"
+            continue
+        try:
+            if storage.exists(p):
+                storage.remove(p)
+            results[p] = "deleted"
+        except Exception as e:
+            results[p] = f"error: {type(e).__name__}: {e}"
+    with _trash_lock:
+        records = load_trash()
+        for p, r in results.items():
+            if r == "deleted":
+                records.pop(p, None)
+        save_trash(records)
+    return {"results": results}
+
+
+def purge_expired():
+    """Backup for Android's own clean-up (and the only clean-up on SMB): permanently delete
+    photos this app trashed once they're past their expiry date."""
+    now = time.time()
+    with _trash_lock:
+        records = load_trash()
+    expired = [p for p, r in records.items() if r["expires"] < now]
+    if not expired:
+        return
+    done = 0
+    for p in expired:
+        try:
+            if storage.exists(p):
+                storage.remove(p)
+                done += 1
+        except Exception as e:
+            print(f"Couldn't delete expired trash {p}: {e}", file=sys.stderr)
+            continue
+        with _trash_lock:
+            recs = load_trash()
+            recs.pop(p, None)
+            save_trash(recs)
+    if done:
+        print(f"Emptied {done} expired photo(s) from the trash.")
 
 
 def api_decide(body):
@@ -542,10 +673,13 @@ def api_decide(body):
     if set(keep) & set(delete):
         raise ApiError(400, "A photo can't be both kept and deleted")
     results = {}
+    trashed = {}
     for path in delete:
         try:
-            delete_one(path)
+            r = delete_one(path)
             results[path] = "deleted"
+            if r.get("trashed"):
+                trashed[path] = r["trashed"]
         except Exception as e:  # report and carry on with the rest
             results[path] = f"error: {type(e).__name__}: {e}"
     with _lock:
@@ -555,13 +689,15 @@ def api_decide(body):
     results.update({p: "kept" for p in keep})
     if delete:
         save_hash_cache()
-    return {"results": results}
+    return {"results": results, "trashed": trashed}
 
 
-GET_ROUTES = {"/api/config": api_config, "/api/browse": api_browse, "/api/scan": api_scan_status}
+GET_ROUTES = {"/api/config": api_config, "/api/browse": api_browse, "/api/scan": api_scan_status,
+              "/api/trash": api_trash}
 POST_ROUTES = {
     "/api/keep": api_keep, "/api/unkeep": api_unkeep, "/api/delete": api_delete, "/api/decide": api_decide,
     "/api/scan": api_scan_start, "/api/scan/cancel": api_scan_cancel,
+    "/api/restore": api_restore, "/api/trash/empty": api_trash_empty,
 }
 
 
@@ -676,7 +812,9 @@ if __name__ == "__main__":
     if Image is None:
         print("Note: Pillow isn't installed, so photos are sent full-size (slower) and may appear sideways.")
     print(f"Photo source: {storage.label}")
-    print(f"Delete mode:  {DELETE_MODE}")
+    print("Delete mode:  " + (f"trash (kept {TRASH_DAYS:g} days, restorable)" if DELETE_MODE == "trash"
+                              else "PERMANENT delete"))
+    threading.Thread(target=purge_expired, daemon=True).start()
     print(f"\nOpen this on your iPad:      http://{lan_ip()}:{port}")
     print(f"Or on this device itself:   http://localhost:{port}\n(Ctrl+C to stop)")
     ThreadingHTTPServer.daemon_threads = True

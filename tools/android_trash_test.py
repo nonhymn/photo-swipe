@@ -41,19 +41,6 @@ def device_info():
     return f"{out[0]} {out[1]}, Android {out[2]}"
 
 
-def mediastore_rows():
-    """Best effort: ask Android's media database what it thinks of the test files."""
-    env = {k: v for k, v in os.environ.items() if k != "LD_PRELOAD"}
-    cmd = ["/system/bin/content", "query", "--uri", "content://media/external/file",
-           "--projection", "_display_name:is_trashed:date_expires",
-           "--where", f"relative_path LIKE '{RELATIVE}%'"]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=20, env=env)
-        return (r.stdout + r.stderr).strip() or "(no rows)"
-    except Exception as e:
-        return f"(couldn't query: {e})"
-
-
 def load():
     try:
         return json.loads(STATE.read_text())
@@ -135,9 +122,7 @@ def status():
         else:
             verdict = "GONE (deleted)" if info else "missing"
         say(f"Image {key}: {verdict}")
-    say("", "What Android's media database says (is_trashed=1 means Android sees it as trashed):",
-        mediastore_rows(), "",
-        "Paste this whole output back to Claude, along with what you saw in the Gallery/trash apps.")
+    say("", "Paste this whole output back to Claude, along with what you saw in the Gallery/trash apps.")
 
 
 def cleanup():

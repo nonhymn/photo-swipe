@@ -67,6 +67,14 @@ def load_env_file(path: Path):
 
 load_env_file(BASE_DIR / ".env")
 
+if os.getenv("SMB_DEBUG", "").lower() in ("1", "true", "yes"):
+    import faulthandler
+    import logging
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s: %(message)s")
+    faulthandler.dump_traceback_later(35)  # if still stuck after 35s, show exactly where
+    print("SMB debug logging on.")
+
 IMAGE_EXT = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 # Folders that NAS devices/OSes create and that you never want to browse
 IGNORED_DIRS = {"@eaDir", "#recycle", "#snapshot", "$RECYCLE.BIN", "System Volume Information", ".Trashes"}
@@ -97,23 +105,43 @@ class SMBStorage:
         smbclient.ClientConfig(username=user, password=pw)
         # smbclient defaults every call to port 445, so pass the port explicitly each time.
         self.kw = {"port": port, "connection_timeout": 15}
+        auth = os.getenv("SMB_AUTH", "").strip().lower()  # "", "ntlm", "kerberos" or "negotiate"
+        if auth:
+            self.kw["auth_protocol"] = auth
         print(f"Connecting to {self.server}:{port} ...")
-        try:
-            smbclient.register_session(
-                self.server, username=user, password=pw, port=port, connection_timeout=15
+
+        # Run the login in a thread with a hard time limit: smbprotocol's login step has no
+        # timeout of its own, so an unresponsive server would otherwise hang here forever.
+        result = {}
+
+        def attempt():
+            try:
+                smbclient.register_session(self.server, username=user, password=pw, **self.kw)
+            except BaseException as e:  # noqa: BLE001 - reported below
+                result["error"] = e
+
+        t = threading.Thread(target=attempt, daemon=True)
+        t.start()
+        t.join(40)
+        if t.is_alive():
+            sys.exit(
+                "\nThe SMB server accepted the connection but stopped responding during setup/login.\n\n"
+                "Next step: run   SMB_DEBUG=1 python app.py   and paste everything it prints.\n"
+                "Also worth trying: add the line  SMB_AUTH=ntlm  to .env."
             )
-        except Exception as e:
-            msg = str(e)
+        if "error" in result:
+            msg = str(result["error"])
             if self.server == "192.168.1.50":
                 hint = "SMB_SERVER is still the example value from .env.example. Put your server's IP in .env."
             elif "logon" in msg.lower() or "STATUS_LOGON_FAILURE" in msg:
                 hint = "The server rejected the login. Check SMB_USER and SMB_PASSWORD in .env."
-            elif "timed out" in msg.lower() or "refused" in msg.lower() or "unreachable" in msg.lower():
-                hint = ("Couldn't reach the server. Check SMB_SERVER is the right IP, that this device is on "
-                        "the same Wi-Fi (not a guest network), and that SMB/file sharing is on.")
+            elif "timed out" in msg.lower() or "timeout" in msg.lower() or "refused" in msg.lower() or "unreachable" in msg.lower():
+                hint = ("Couldn't get an SMB answer from the server. Check SMB_SERVER is the right IP, SMB_PORT is "
+                        "the SMB port, this device is on the same Wi-Fi (not a guest network), and SMB is turned on.")
             else:
-                hint = "Check the SMB settings in .env."
-            sys.exit(f"\nCouldn't connect to the SMB server.\n  {msg}\n\n{hint}")
+                hint = "Check the SMB settings in .env. For more detail, run:  SMB_DEBUG=1 python app.py"
+            sys.exit(f"\nCouldn't connect to the SMB server.\n  {type(result['error']).__name__}: {msg}\n\n{hint}")
+        print("Connected.")
         self.label = f"smb://{self.server}/{self.share}"
 
     def _unc(self, rel: str) -> str:

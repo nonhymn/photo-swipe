@@ -112,7 +112,7 @@ DELETE_MODE=delete
 
 - Kept photos are remembered in `kept.json`, so they're skipped next time (untick "Hide photos I already kept" to see them again).
 - The ↶ button undoes a *keep* (or a group where nothing was deleted). Deletes can't be undone in `delete` mode.
-- "Decide later" skips a group without recording anything; it comes back on the next scan.
+- **Skip** (on any photo or group, or the ↓ key) moves on without recording anything; skipped photos come back on the next scan. Skips can be undone with ↶.
 - With Pillow installed, photos are downscaled and auto-rotated before sending. Without it, they're sent full-size, which is slower and may show some sideways.
 - HEIC needs `pillow-heif`, which may not install on Android.
 - Only image files are ever deleted (jpg, jpeg, png, gif, webp, heic, heif, bmp, tif, tiff); videos and other files are ignored.

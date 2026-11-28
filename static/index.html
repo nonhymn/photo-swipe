@@ -76,6 +76,7 @@
   .round.del { color:var(--del); border:2px solid var(--del); }
   .round.keep { color:var(--keep); border:2px solid var(--keep); }
   .round.small { width:58px; height:58px; font-size:24px; color:var(--muted); }
+  .round.skip { font-size:15px; font-weight:600; }
   .round:active { transform:scale(.92); }
   .hint { text-align:center; color:var(--muted); font-size:13px; padding:0 12px 6px; }
   #done { position:absolute; inset:0; display:grid; place-items:center; text-align:center; color:var(--muted); padding:16px; }
@@ -135,6 +136,7 @@
     #stack { margin:8px; }
     .round { width:68px; height:68px; font-size:30px; }
     .round.small { width:50px; height:50px; font-size:20px; }
+    .round.skip { font-size:13px; }
     .controls { gap:20px; padding-bottom:14px; }
     .stamp { font-size:28px; top:20px; }
     #groupView { padding:8px 8px 0; }
@@ -196,6 +198,7 @@
   <div class="controls">
     <button class="round del" id="btnDel" title="Delete (←)">✕</button>
     <button class="round small" id="btnUndo" title="Undo (Backspace)">↶</button>
+    <button class="round small skip" id="btnSkip" title="Skip for now (↓)">Skip</button>
     <button class="round keep" id="btnKeep" title="Keep (→)">♥</button>
   </div>
 </section>
@@ -206,7 +209,7 @@
   <div id="grid"></div>
   <div class="gcontrols">
     <button id="gUndo" title="Undo (Backspace)">↶</button>
-    <button id="gLater">Decide later</button>
+    <button id="gSkip" title="Skip for now (↓)">Skip</button>
     <button id="gKeepAll">Keep all</button>
     <button id="gApply" class="primary">Apply</button>
   </div>
@@ -256,8 +259,8 @@ api('/api/config').then(c => {
   cfg = c;
   $('#meta').textContent = c.source;
   $('#hint').textContent = c.delete_mode === 'trash'
-    ? `Swipe right to keep, left to move to “${c.trash_dir}”.`
-    : 'Swipe right to keep, left to DELETE PERMANENTLY.';
+    ? `Swipe right to keep, left to move to “${c.trash_dir}”. Skip to decide later.`
+    : 'Swipe right to keep, left to DELETE PERMANENTLY. Skip to decide later.';
 }).catch(e => toast(e.message, true));
 
 /* ======================= Folder picker ======================= */
@@ -344,10 +347,10 @@ $('#backBtn').onclick = $('#doneBack').onclick = () => { closeViewer(); show('#p
 
 /* ======================= Review queue ======================= */
 // queue items: {type:'photo', path} or {type:'group', kind, members:[...]}
-let queue = [], idx = 0, history = [], busy = false, stats = { kept:0, deleted:0 };
+let queue = [], idx = 0, history = [], busy = false, stats = { kept:0, deleted:0, skipped:0 };
 
 function startReview(items) {
-  queue = items; idx = 0; history = []; stats = { kept:0, deleted:0 };
+  queue = items; idx = 0; history = []; stats = { kept:0, deleted:0, skipped:0 };
   render();
 }
 function updateMeta() {
@@ -382,8 +385,9 @@ function renderStack() {
   document.querySelectorAll('#stack .card').forEach(c => c.remove());
   const done = idx >= queue.length;
   $('#done').classList.toggle('hidden', !done);
-  $('#doneInfo').textContent = queue.length ? `Kept ${stats.kept}, deleted ${stats.deleted}.` : 'No photos to review in those folders.';
-  ['#btnDel', '#btnKeep'].forEach(b => $(b).disabled = done);
+  $('#doneInfo').textContent = !queue.length ? 'No photos to review in those folders.'
+    : `Kept ${stats.kept}, deleted ${stats.deleted}` + (stats.skipped ? `, skipped ${stats.skipped} (they’ll come back next time).` : '.');
+  ['#btnDel', '#btnKeep', '#btnSkip'].forEach(b => $(b).disabled = done);
   if (done) return;
   const nxt = queue[idx + 1];
   if (nxt && nxt.type === 'photo') $('#stack').append(makeCard(nxt.path, false));
@@ -423,9 +427,16 @@ function decide(action) {
   busy = true;
   const card = document.querySelector('#stack .card:last-of-type');
   const path = item.path, dir = action === 'keep' ? 1 : -1;
+  card.style.transition = 'transform .3s ease-in';
+  if (action === 'skip') {   // not recorded anywhere: it comes back next scan
+    history.push({ item, kept: [], deleted: [], skipped: 1 });
+    stats.skipped++;
+    card.style.transform = `translateY(${-window.innerHeight}px)`;
+    setTimeout(() => { idx++; busy = false; render(); }, 300);
+    return;
+  }
   history.push({ item, kept: action === 'keep' ? [path] : [], deleted: action === 'keep' ? [] : [path] });
   setStamps(card, dir * 999);
-  card.style.transition = 'transform .3s ease-in';
   card.style.transform = `translate(${dir * window.innerWidth * 1.2}px, 40px) rotate(${dir * 30}deg)`;
   if (action === 'keep') {
     stats.kept++;
@@ -511,7 +522,14 @@ $('#grid').onclick = e => {
   if (v) openViewer(+v.dataset.view);
 };
 $('#gKeepAll').onclick = () => { gState = gState.map(() => 'keep'); paintGroup(); };
-$('#gLater').onclick = () => { if (!busy) { idx++; render(); } };
+function skipGroup() {
+  const g = queue[idx];
+  if (busy || !g || g.type !== 'group') return;
+  history.push({ item: g, kept: [], deleted: [], skipped: g.members.length });
+  stats.skipped += g.members.length;
+  closeViewer(); idx++; render();
+}
+$('#gSkip').onclick = skipGroup;
 $('#gApply').onclick = applyGroup;
 
 async function applyGroup() {
@@ -547,6 +565,7 @@ function undo() {
   idx--;
   if (queue[idx] !== last.item) queue.splice(idx, 0, last.item);
   stats.kept -= last.kept.length;
+  stats.skipped -= last.skipped || 0;
   last.kept.forEach(path => api('/api/unkeep', { path }).catch(() => {}));
   render();
 }
@@ -598,10 +617,12 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Backspace' || (e.key === 'z' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); undo(); }
   else if (inSwiper && e.key === 'ArrowRight') decide('keep');
   else if (inSwiper && e.key === 'ArrowLeft') decide('delete');
+  else if (e.key === 'ArrowDown' || e.key === 's') inSwiper ? decide('skip') : skipGroup();
   else if (inGroup && e.key === 'Enter') applyGroup();
 });
 $('#btnKeep').onclick = () => decide('keep');
 $('#btnDel').onclick = () => decide('delete');
+$('#btnSkip').onclick = () => decide('skip');
 $('#btnUndo').onclick = $('#gUndo').onclick = undo;
 
 renderChips();

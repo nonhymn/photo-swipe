@@ -21,7 +21,7 @@ Before you swipe, the app can scan the chosen folders and group:
   `PXL_…~2.jpg`, `IMG_1234 (1).jpg`).
 - **Shots taken together**: photos in the same folder taken within 10 seconds of each other
   (capture time from the photo's EXIF data, or a timestamp in the file name like
-  `IMG_20250302_014153.jpg`), e.g. several attempts at the same shot.
+  `IMG_20240615_103012.jpg`), e.g. several attempts at the same shot.
 
 A photo only joins a group if it matches the group's first photo directly, so loosely similar
 photos can't chain together into one giant group.
@@ -44,7 +44,7 @@ By default (`DELETE_MODE=trash`), swiping left doesn't delete a photo straight a
 **in the same folder** to `.trashed-<expiry>-<original name>`, the same naming Android uses for its
 own trash:
 
-- **On Android** (tested on a OnePlus with Android 16), the photo immediately moves to your gallery
+- **On Android** (tested on Android 16), the photo immediately moves to your gallery
   app's **Recently deleted**, with the days left shown, and restoring it there puts it back in its
   original folder. Android deletes it for good when it expires. This naming isn't an official
   Android API, so other phones or Android versions might not pick it up; the app's own trash
